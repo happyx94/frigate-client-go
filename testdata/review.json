@@ -1,0 +1,40 @@
+[
+  {
+    "id": "1734567889.9-r1x2y3",
+    "camera": "front_door",
+    "start_time": 1734567889.9,
+    "end_time": 1734567920.1,
+    "severity": "alert",
+    "thumb_path": "/media/frigate/clips/review/thumb-front_door-1734567889.9-r1x2y3.webp",
+    "data": {
+      "detections": ["1734567890.123456-abc123"],
+      "objects": ["person"],
+      "verified_objects": [],
+      "sub_labels": ["delivery"],
+      "zones": ["porch"],
+      "audio": [],
+      "thumb_time": 1734567895.2,
+      "metadata": null
+    },
+    "has_been_reviewed": false
+  },
+  {
+    "id": "1734567949.5-q9w8e7",
+    "camera": "driveway",
+    "start_time": 1734567949.5,
+    "end_time": null,
+    "severity": "detection",
+    "thumb_path": "/media/frigate/clips/review/thumb-driveway-1734567949.5-q9w8e7.webp",
+    "data": {
+      "detections": ["1734567950.000001-def456"],
+      "objects": ["car"],
+      "verified_objects": [],
+      "sub_labels": [],
+      "zones": [],
+      "audio": [],
+      "thumb_time": 1734567951.0,
+      "metadata": null
+    },
+    "has_been_reviewed": true
+  }
+]

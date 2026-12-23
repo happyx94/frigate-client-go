@@ -1,0 +1,341 @@
+package frigate
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+)
+
+// DefaultCookieName is the JWT cookie Frigate sets on login unless auth.cookie_name says otherwise.
+const DefaultCookieName = "frigate_token"
+
+// Client talks to one Frigate instance. It is safe for concurrent use.
+type Client struct {
+	base       *url.URL
+	hc         *http.Client
+	userAgent  string
+	cookieName string
+	user, pass string
+
+	mu      sync.Mutex
+	loginMu sync.Mutex
+	token   string
+}
+
+// Option configures a Client.
+type Option func(*Client)
+
+// WithHTTPClient sets the http.Client used for requests. The default is http.DefaultClient.
+func WithHTTPClient(hc *http.Client) Option {
+	return func(c *Client) { c.hc = hc }
+}
+
+// WithToken sends token as a Bearer token on every request. Use it with a JWT you got from
+// [Client.Login] earlier, or one your proxy hands out.
+func WithToken(token string) Option {
+	return func(c *Client) { c.token = token }
+}
+
+// WithLogin logs in with user and password the first time Frigate answers 401, and again whenever the
+// token expires. Requests are retried once after logging in.
+//
+// The unauthenticated port (5000) never answers 401, so this is harmless there.
+func WithLogin(user, password string) Option {
+	return func(c *Client) { c.user, c.pass = user, password }
+}
+
+// WithCookieName sets the JWT cookie name to read after login, if auth.cookie_name is changed in the
+// Frigate config. The default is [DefaultCookieName].
+func WithCookieName(name string) Option {
+	return func(c *Client) { c.cookieName = name }
+}
+
+// WithUserAgent sets the User-Agent header.
+func WithUserAgent(ua string) Option {
+	return func(c *Client) { c.userAgent = ua }
+}
+
+// New returns a Client for the Frigate instance at baseURL, such as "http://frigate:5000" or
+// "https://frigate.example.com:8971". A trailing "/api" is optional.
+func New(baseURL string, opts ...Option) (*Client, error) {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return nil, fmt.Errorf("frigate: bad base URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("frigate: base URL needs http or https, got %q", baseURL)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("frigate: base URL has no host: %q", baseURL)
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	if !strings.HasSuffix(u.Path, "/api") {
+		u.Path += "/api"
+	}
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	c := &Client{base: u, hc: http.DefaultClient, cookieName: DefaultCookieName, userAgent: "frigate-client-go"}
+	for _, o := range opts {
+		o(c)
+	}
+	if c.hc == nil {
+		c.hc = http.DefaultClient
+	}
+	if c.cookieName == "" {
+		c.cookieName = DefaultCookieName
+	}
+	return c, nil
+}
+
+// BaseURL returns the API root, ending in "/api".
+func (c *Client) BaseURL() string { return c.base.String() }
+
+// Token returns the current Bearer token, if any.
+func (c *Client) Token() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.token
+}
+
+// URL returns the absolute URL for an API path such as "/events/<id>/snapshot.jpg". It is handy for
+// links in notifications. Characters such as spaces are escaped for you. Percent escapes already in
+// the path are kept, so to put a "/" or "%" inside one segment, escape that segment with
+// url.PathEscape first.
+func (c *Client) URL(path string, query url.Values) string {
+	u := *c.base
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if unesc, err := url.PathUnescape(path); err == nil {
+		u.Path += unesc
+		u.RawPath = c.base.EscapedPath() + path
+	} else {
+		u.Path += path
+	}
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	return u.String()
+}
+
+// APIError is returned for any non-2xx response.
+type APIError struct {
+	StatusCode int
+	Message    string // from the JSON body when Frigate sent one
+	Body       []byte // first 64 KiB of the body
+}
+
+func (e *APIError) Error() string {
+	msg := e.Message
+	if msg == "" {
+		msg = strings.TrimSpace(string(e.Body))
+		if len(msg) > 200 {
+			msg = msg[:200] + "..."
+		}
+	}
+	if msg == "" {
+		return fmt.Sprintf("frigate: %d %s", e.StatusCode, http.StatusText(e.StatusCode))
+	}
+	return fmt.Sprintf("frigate: %d %s: %s", e.StatusCode, http.StatusText(e.StatusCode), msg)
+}
+
+// IsNotFound reports whether err is an APIError with status 404.
+func IsNotFound(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.StatusCode == http.StatusNotFound
+}
+
+func newAPIError(resp *http.Response) *APIError {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	ae := &APIError{StatusCode: resp.StatusCode, Body: body}
+	var m struct {
+		Message string          `json:"message"`
+		Detail  json.RawMessage `json:"detail"`
+	}
+	var str string
+	if json.Unmarshal(body, &str) == nil {
+		ae.Message = str
+	} else if json.Unmarshal(body, &m) == nil {
+		switch {
+		case m.Message != "":
+			ae.Message = m.Message
+		case len(m.Detail) > 0:
+			var s string
+			if json.Unmarshal(m.Detail, &s) == nil {
+				ae.Message = s
+			} else {
+				ae.Message = string(m.Detail)
+			}
+		}
+	}
+	return ae
+}
+
+// Login posts user and password to /api/login and keeps the JWT Frigate returns for later requests.
+// It returns the token so you can store it and pass it to [WithToken] next time.
+func (c *Client) Login(ctx context.Context, user, password string) (string, error) {
+	body, _ := json.Marshal(map[string]string{"user": user, "password": password})
+	req, err := c.newRequest(ctx, http.MethodPost, "/login", nil, body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Del("Authorization")
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return "", newAPIError(resp)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	token := ""
+	for _, ck := range resp.Cookies() {
+		if ck.Name == c.cookieName && ck.Value != "" {
+			token = ck.Value
+			break
+		}
+	}
+	if token == "" {
+		for _, ck := range resp.Cookies() {
+			if strings.Count(ck.Value, ".") == 2 {
+				token = ck.Value
+				break
+			}
+		}
+	}
+	if token == "" {
+		return "", errors.New("frigate: login succeeded but no token cookie came back")
+	}
+	c.mu.Lock()
+	c.token = token
+	c.mu.Unlock()
+	return token, nil
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, query url.Values, body []byte) (*http.Request, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.URL(path, query), rd)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	if tok := c.Token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	return req, nil
+}
+
+// Do sends a request to an API path such as "/events" and returns the response when the status is
+// 2xx. The caller must close the body. body, when not nil, is sent as JSON. Non-2xx responses come
+// back as *APIError with the body already closed.
+func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body any) (*http.Response, error) {
+	var raw []byte
+	if body != nil {
+		var err error
+		if raw, err = json.Marshal(body); err != nil {
+			return nil, fmt.Errorf("frigate: encode request: %w", err)
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		sent := c.Token()
+		req, err := c.newRequest(ctx, method, path, query, raw)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+			return resp, nil
+		}
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && c.user != "" {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if err := c.relogin(ctx, sent); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		ae := newAPIError(resp)
+		resp.Body.Close()
+		return nil, ae
+	}
+}
+
+// relogin logs in after a 401, unless another request already replaced the token that was rejected.
+// Concurrent 401s then share one login, which matters because Frigate rate limits /login.
+func (c *Client) relogin(ctx context.Context, rejected string) error {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	if tok := c.Token(); tok != "" && tok != rejected {
+		return nil
+	}
+	_, err := c.Login(ctx, c.user, c.pass)
+	return err
+}
+
+// GetJSON fetches an API path and decodes the JSON body into v. Use it for endpoints this package
+// does not wrap.
+func (c *Client) GetJSON(ctx context.Context, path string, query url.Values, v any) error {
+	return c.doJSON(ctx, http.MethodGet, path, query, nil, v)
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, body, v any) error {
+	resp, err := c.Do(ctx, method, path, query, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if v == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil
+	}
+	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+		return fmt.Errorf("frigate: decode %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+// result is Frigate's {"success": bool, "message": string} reply to most write calls.
+type result struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+}
+
+func (c *Client) action(ctx context.Context, method, path string, body any) error {
+	var r result
+	if err := c.doJSON(ctx, method, path, nil, body, &r); err != nil {
+		return err
+	}
+	if !r.Success {
+		return fmt.Errorf("frigate: %s %s: %s", method, path, r.Message)
+	}
+	return nil
+}
+
+func (c *Client) getBytes(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	resp, err := c.Do(ctx, http.MethodGet, path, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}

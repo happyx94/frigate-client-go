@@ -1,0 +1,115 @@
+package frigate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+// ReviewSegment is a review item: a stretch of activity on one camera that Frigate grouped into an
+// alert or a detection.
+type ReviewSegment struct {
+	ID        string     `json:"id"`
+	Camera    string     `json:"camera"`
+	StartTime Timestamp  `json:"start_time"`
+	EndTime   *Timestamp `json:"end_time"` // nil while the activity is ongoing
+	Severity  Severity   `json:"severity"`
+	ThumbPath string     `json:"thumb_path"` // path inside the Frigate container
+	Data      ReviewData `json:"data"`
+
+	// HasBeenReviewed is per user and only set by the REST API, not in MQTT messages.
+	HasBeenReviewed bool `json:"has_been_reviewed"`
+}
+
+// InProgress reports whether the activity is still going on.
+func (r *ReviewSegment) InProgress() bool { return r.EndTime == nil || r.EndTime.IsZero() }
+
+// ReviewData is the "data" object of a review item.
+type ReviewData struct {
+	Detections      []string        `json:"detections"` // event IDs
+	Objects         []string        `json:"objects"`    // labels
+	VerifiedObjects []string        `json:"verified_objects"`
+	SubLabels       []string        `json:"sub_labels"`
+	Zones           []string        `json:"zones"`
+	Audio           []string        `json:"audio"`
+	ThumbTime       Timestamp       `json:"thumb_time"`
+	Metadata        json.RawMessage `json:"metadata"` // GenAI review summary, when enabled
+}
+
+// ReviewsQuery filters [Client.Reviews]. Frigate returns the last 24 hours when After and Before are
+// both zero.
+type ReviewsQuery struct {
+	Cameras  []string
+	Labels   []string
+	Zones    []string
+	Severity Severity
+	Reviewed *bool
+	After    time.Time
+	Before   time.Time
+	Limit    int
+}
+
+func (q ReviewsQuery) values() url.Values {
+	v := url.Values{}
+	setList(v, "cameras", q.Cameras)
+	setList(v, "labels", q.Labels)
+	setList(v, "zones", q.Zones)
+	if q.Severity != "" {
+		v.Set("severity", string(q.Severity))
+	}
+	setBool(v, "reviewed", q.Reviewed)
+	setTime(v, "after", q.After)
+	setTime(v, "before", q.Before)
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	return v
+}
+
+// Reviews lists review items, newest first.
+func (c *Client) Reviews(ctx context.Context, q ReviewsQuery) ([]ReviewSegment, error) {
+	var out []ReviewSegment
+	if err := c.GetJSON(ctx, "/review", q.values(), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Review returns one review item by ID.
+func (c *Client) Review(ctx context.Context, id string) (*ReviewSegment, error) {
+	var out ReviewSegment
+	if err := c.GetJSON(ctx, "/review/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReviewForEvent returns the review item that contains a tracked object.
+func (c *Client) ReviewForEvent(ctx context.Context, eventID string) (*ReviewSegment, error) {
+	var out ReviewSegment
+	if err := c.GetJSON(ctx, "/review/event/"+url.PathEscape(eventID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MarkReviewed marks review items as reviewed for the logged-in user.
+func (c *Client) MarkReviewed(ctx context.Context, ids ...string) error {
+	return c.markReviewed(ctx, ids, true)
+}
+
+// MarkUnreviewed clears the reviewed mark for the logged-in user.
+func (c *Client) MarkUnreviewed(ctx context.Context, ids ...string) error {
+	return c.markReviewed(ctx, ids, false)
+}
+
+func (c *Client) markReviewed(ctx context.Context, ids []string, reviewed bool) error {
+	if len(ids) == 0 {
+		return errors.New("frigate: no review IDs given")
+	}
+	return c.action(ctx, http.MethodPost, "/reviews/viewed", map[string]any{"ids": ids, "reviewed": reviewed})
+}

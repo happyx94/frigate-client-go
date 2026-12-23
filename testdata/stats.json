@@ -1,0 +1,47 @@
+{
+  "cameras": {
+    "front_door": {
+      "camera_fps": 5.01,
+      "process_fps": 5.0,
+      "skipped_fps": 0.0,
+      "detection_fps": 1.2,
+      "detection_enabled": true,
+      "pid": 412,
+      "capture_pid": 430,
+      "ffmpeg_pid": 455,
+      "audio_rms": 0.0,
+      "audio_dBFS": 0.0
+    },
+    "driveway": {
+      "camera_fps": 0.0,
+      "process_fps": 0.0,
+      "skipped_fps": 0.0,
+      "detection_fps": 0.0,
+      "detection_enabled": false,
+      "pid": 413,
+      "capture_pid": null,
+      "ffmpeg_pid": null,
+      "audio_rms": 0.0,
+      "audio_dBFS": 0.0
+    }
+  },
+  "detectors": {
+    "onnx": {"inference_speed": 9.41, "detection_start": 0.0, "pid": 390}
+  },
+  "camera_fps": 5.01,
+  "process_fps": 5.0,
+  "skipped_fps": 0.0,
+  "detection_fps": 1.2,
+  "embeddings": {},
+  "cpu_usages": {"1": {"cpu": "3.0", "mem": "1.2"}},
+  "service": {
+    "uptime": 86400,
+    "version": "0.18.4-e078001",
+    "latest_version": "0.18.4",
+    "storage": {
+      "/media/frigate/recordings": {"total": 953869.7, "used": 120034.2, "free": 833835.5, "mount_type": "ext4"},
+      "/dev/shm": {"total": 256.0, "used": 31.5, "free": 224.5, "mount_type": "tmpfs", "min_shm": 40.2}
+    },
+    "last_updated": 1734567999
+  }
+}

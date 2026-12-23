@@ -1,0 +1,48 @@
+[
+  {
+    "type": "description",
+    "id": "1607123955.475377-mxklsc",
+    "description": "The car is a red sedan moving away from the camera."
+  },
+  {
+    "type": "face",
+    "id": "1607123955.475377-mxklsc",
+    "name": "John",
+    "score": 0.95,
+    "camera": "front_door_cam",
+    "timestamp": 1607123958.748393
+  },
+  {
+    "type": "lpr",
+    "id": "1607123955.475377-mxklsc",
+    "name": "John's Car",
+    "plate": "123ABC",
+    "score": 0.95,
+    "camera": "driveway_cam",
+    "timestamp": 1607123958.748393,
+    "plate_box": [
+      917,
+      487,
+      1029,
+      529
+    ]
+  },
+  {
+    "type": "classification",
+    "id": "1607123955.475377-mxklsc",
+    "camera": "front_door_cam",
+    "timestamp": 1607123958.748393,
+    "model": "person_classifier",
+    "sub_label": "delivery_person",
+    "score": 0.87
+  },
+  {
+    "type": "classification",
+    "id": "1607123955.475377-mxklsc",
+    "camera": "front_door_cam",
+    "timestamp": 1607123958.748393,
+    "model": "helmet_detector",
+    "attribute": "yes",
+    "score": 0.92
+  }
+]
