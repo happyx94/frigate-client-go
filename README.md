@@ -61,6 +61,45 @@ or pass a JWT you already have with `WithToken`. Frigate rate limits `/login`, s
 
 If you changed `auth.cookie_name` in your Frigate config, set `WithCookieName` to match.
 
+### Behind a proxy
+
+If `proxy.auth_secret` is set in your Frigate config, Frigate turns away every authenticated request that doesn't
+carry the secret, even one with a valid token. Pass it with `WithProxyAuth`, along with the user and role headers
+when your proxy does the auth:
+
+```go
+c, err := frigate.New(url,
+	frigate.WithLogin("viewer", password),
+	frigate.WithProxyAuth(frigate.ProxyAuth{Secret: os.Getenv("FRIGATE_PROXY_SECRET")}),
+)
+```
+
+`WithHeader` adds any other header your proxy wants, such as an access token. Headers are checked in `New`:
+duplicates, line breaks, non-ASCII values and headers the client sets itself are refused, and errors never repeat
+the value. Redirects to another origin are refused, so none of this reaches another server.
+
+### Cookie mode
+
+Frigate only refreshes a token that arrives as its session cookie. With `WithTokenTransport(frigate.TokenCookie)`
+the client sends the token that way and keeps each refreshed one, so a stored token keeps working as long as it is
+used. Read `Token()` before you save it. Cookie mode also leaves `Authorization` free for a proxy's basic auth:
+
+```go
+c, err := frigate.New(url,
+	frigate.WithTokenTransport(frigate.TokenCookie),
+	frigate.WithLogin("viewer", password),
+	frigate.WithHeader("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("proxyuser:proxypass"))),
+)
+```
+
+Frigate only refreshes on the authenticated port, close to the end of `auth.refresh_time`.
+
+### Players and image loaders
+
+`RequestHeaders()` returns the headers a request carries right now, for players or image loaders that fetch
+`ClipURL`, `SnapshotURL` and the like themselves. A refresh the player gets back doesn't reach the client, so take
+fresh headers after `Token()` changes.
+
 ## MQTT and websocket
 
 `DecodeMQTT` turns a Frigate MQTT message into a typed value. It works with any MQTT client, for example

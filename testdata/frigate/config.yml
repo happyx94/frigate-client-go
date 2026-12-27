@@ -1,0 +1,35 @@
+# Frigate config for integration_test.go: one synthetic camera, no detection, no MQTT.
+mqtt:
+  enabled: false
+auth:
+  enabled: true
+  # Equal to the default session length, so every cookie request gets a refreshed token.
+  refresh_time: 86400
+proxy:
+  auth_secret: "{FRIGATE_PROXY_SECRET}"
+detectors:
+  cpu1:
+    type: cpu
+cameras:
+  test_cam:
+    ffmpeg:
+      # lavfi gives raw video, which the default record args can't copy into mp4, so encode it.
+      output_args:
+        record: -f segment -segment_time 10 -segment_format mp4 -reset_timestamps 1 -strftime 1 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an
+      inputs:
+        - path: testsrc=size=640x360:rate=5
+          input_args: -re -f lavfi
+          roles:
+            - detect
+            - record
+    detect:
+      enabled: false
+      width: 640
+      height: 360
+    record:
+      enabled: true
+      # keep every segment; by default only motion and review segments are kept
+      continuous:
+        days: 1
+    snapshots:
+      enabled: true

@@ -23,6 +23,10 @@ type Client struct {
 	userAgent  string
 	cookieName string
 	user, pass string
+	proxy      *ProxyAuth
+	extraIn    [][2]string
+	extra      http.Header
+	transport  TokenTransport
 
 	mu      sync.Mutex
 	loginMu sync.Mutex
@@ -32,15 +36,18 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithHTTPClient sets the http.Client used for requests. The default is http.DefaultClient.
+// WithHTTPClient sets the http.Client used for requests. The default is http.DefaultClient. [New]
+// takes a copy, so later changes to hc are ignored. The copy wraps CheckRedirect (redirects to another
+// origin are refused) and, in [TokenCookie] mode, the Jar.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) { c.hc = hc }
 }
 
-// WithToken sends token as a Bearer token on every request. Use it with a JWT you got from
-// [Client.Login] earlier, or one your proxy hands out.
+// WithToken sends token on every request, as a Bearer token or, with [TokenCookie], as a cookie.
+// Use it with a JWT you got from [Client.Login] earlier, or one your proxy hands out. Surrounding
+// spaces and newlines are trimmed.
 func WithToken(token string) Option {
-	return func(c *Client) { c.token = token }
+	return func(c *Client) { c.token = strings.TrimSpace(token) }
 }
 
 // WithLogin logs in with user and password the first time Frigate answers 401, and again whenever the
@@ -51,8 +58,9 @@ func WithLogin(user, password string) Option {
 	return func(c *Client) { c.user, c.pass = user, password }
 }
 
-// WithCookieName sets the JWT cookie name to read after login, if auth.cookie_name is changed in the
-// Frigate config. The default is [DefaultCookieName].
+// WithCookieName sets the JWT cookie name, if auth.cookie_name is changed in the Frigate config. The
+// client reads the token from it after login and, in [TokenCookie] mode, sends the token in it. The
+// default is [DefaultCookieName].
 func WithCookieName(name string) Option {
 	return func(c *Client) { c.cookieName = name }
 }
@@ -92,13 +100,31 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	if c.cookieName == "" {
 		c.cookieName = DefaultCookieName
 	}
+	if c.transport != TokenBearer && c.transport != TokenCookie {
+		return nil, fmt.Errorf("frigate: unknown token transport %d", c.transport)
+	}
+	if c.transport == TokenCookie && !validHeaderName(c.cookieName) {
+		return nil, errors.New("frigate: WithCookieName: invalid cookie name")
+	}
+	if c.token != "" {
+		if c.transport == TokenCookie && !validCookieValue(c.token) {
+			return nil, errors.New("frigate: token has characters a Cookie header can't carry")
+		}
+		if !validHeaderValue(c.token) {
+			return nil, errors.New("frigate: token is not a valid header value")
+		}
+	}
+	if err := c.buildHeaders(); err != nil {
+		return nil, err
+	}
+	c.hc = c.wrapHTTPClient(c.hc)
 	return c, nil
 }
 
 // BaseURL returns the API root, ending in "/api".
 func (c *Client) BaseURL() string { return c.base.String() }
 
-// Token returns the current Bearer token, if any.
+// Token returns the current JWT, if any. In [TokenCookie] mode it changes when Frigate refreshes it.
 func (c *Client) Token() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -182,12 +208,14 @@ func newAPIError(resp *http.Response) *APIError {
 // Login posts user and password to /api/login and keeps the JWT Frigate returns for later requests.
 // It returns the token so you can store it and pass it to [WithToken] next time.
 func (c *Client) Login(ctx context.Context, user, password string) (string, error) {
+	if c.transport != TokenCookie && c.extra.Get("Authorization") != "" {
+		return "", errors.New("frigate: an Authorization header is set, so a bearer token has nowhere to go; use TokenCookie")
+	}
 	body, _ := json.Marshal(map[string]string{"user": user, "password": password})
-	req, err := c.newRequest(ctx, http.MethodPost, "/login", nil, body)
+	req, err := c.newRequest(ctx, http.MethodPost, "/login", nil, body, "")
 	if err != nil {
 		return "", err
 	}
-	req.Header.Del("Authorization")
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return "", err
@@ -204,7 +232,7 @@ func (c *Client) Login(ctx context.Context, user, password string) (string, erro
 			break
 		}
 	}
-	if token == "" {
+	if token == "" && c.transport != TokenCookie {
 		for _, ck := range resp.Cookies() {
 			if strings.Count(ck.Value, ".") == 2 {
 				token = ck.Value
@@ -212,7 +240,7 @@ func (c *Client) Login(ctx context.Context, user, password string) (string, erro
 			}
 		}
 	}
-	if token == "" {
+	if token == "" || (c.transport == TokenCookie && !validCookieValue(token)) {
 		return "", errors.New("frigate: login succeeded but no token cookie came back")
 	}
 	c.mu.Lock()
@@ -221,7 +249,7 @@ func (c *Client) Login(ctx context.Context, user, password string) (string, erro
 	return token, nil
 }
 
-func (c *Client) newRequest(ctx context.Context, method, path string, query url.Values, body []byte) (*http.Request, error) {
+func (c *Client) newRequest(ctx context.Context, method, path string, query url.Values, body []byte, token string) (*http.Request, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -230,14 +258,12 @@ func (c *Client) newRequest(ctx context.Context, method, path string, query url.
 	if err != nil {
 		return nil, err
 	}
+	c.withHeaders(req.Header, token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
-	}
-	if tok := c.Token(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	return req, nil
 }
@@ -255,13 +281,16 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 	}
 	for attempt := 0; ; attempt++ {
 		sent := c.Token()
-		req, err := c.newRequest(ctx, method, path, query, raw)
+		req, err := c.newRequest(ctx, method, path, query, raw, sent)
 		if err != nil {
 			return nil, err
 		}
 		resp, err := c.hc.Do(req)
 		if err != nil {
 			return nil, err
+		}
+		if resp.StatusCode != http.StatusUnauthorized {
+			c.adoptRefreshed(resp, sent)
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 			return resp, nil

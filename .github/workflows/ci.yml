@@ -38,3 +38,45 @@ jobs:
         with:
           go-version: stable
       - run: go test -run='^$' -fuzz=FuzzDecode -fuzztime=30s .
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FRIGATE_AUTH_URL: https://127.0.0.1:8971
+      FRIGATE_USER: citest
+      FRIGATE_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Start Frigate
+        run: |
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "FRIGATE_PASSWORD=$pw" >> "$GITHUB_ENV"
+          ps=$(openssl rand -hex 16)
+          echo "::add-mask::$ps"
+          echo "FRIGATE_PROXY_SECRET=$ps" >> "$GITHUB_ENV"
+          mkdir -p /tmp/frigate/config /tmp/frigate/media
+          cp testdata/frigate/config.yml /tmp/frigate/config/config.yml
+          docker run -d --name frigate --shm-size=256m \
+            -p 5000:5000 -p 8971:8971 \
+            -v /tmp/frigate/config:/config -v /tmp/frigate/media:/media/frigate \
+            -e FRIGATE_PROXY_SECRET="$ps" \
+            ghcr.io/blakeblackshear/frigate:0.18.4
+          ready=
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:5000/api/version; then echo; ready=1; break; fi
+            sleep 2
+          done
+          if [ -z "$ready" ]; then docker logs frigate 2>&1 | grep -iv password | tail -100; exit 1; fi
+          curl -fsS -o /dev/null -X POST -H 'content-type: application/json' \
+            -d "{\"username\":\"$FRIGATE_USER\",\"password\":\"$pw\",\"role\":\"viewer\"}" \
+            http://127.0.0.1:5000/api/users
+      - name: Integration tests
+        run: go test -count=1 -run '^TestLive' -v .
+      - name: Frigate logs
+        if: failure()
+        run: docker logs frigate 2>&1 | grep -iv 'password\|"GET /api\|"POST /api' | tail -100

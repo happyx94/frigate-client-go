@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0
+
+- `WithProxyAuth` sends Frigate's proxy secret (`X-Proxy-Secret`) and optional user and role headers. Frigate needs
+  the secret on every authenticated request once `proxy.auth_secret` is set.
+- `WithHeader` adds headers for a proxy in front of Frigate. They are checked in `New`, and errors never repeat a
+  value. `ProxyAuth` prints with the secret redacted.
+- `WithTokenTransport(TokenCookie)` sends the token as Frigate's session cookie and keeps the refreshed tokens
+  Frigate sends back, including on a same-origin redirect. Basic auth in `Authorization` then works together with login.
+- `RequestHeaders` returns the headers a request carries, for players and image loaders.
+- Redirects to another origin (scheme, host or port) are refused, so the token, the proxy headers and a login
+  body never reach another server. If your proxy redirects http to https, use the https URL.
+- The `http.Client` passed to `WithHTTPClient` is copied, not changed.
+- `New` now refuses a token with a line break (surrounding spaces are trimmed), and in bearer mode an `Authorization`
+  header together with `WithToken` or `WithLogin`. `Login` refuses to run in bearer mode when an `Authorization`
+  header is set.
+- In cookie mode, `Login` only takes the token from the cookie named by `WithCookieName`, which now also names the
+  cookie that is sent.
+- CI runs against a real Frigate 0.18.4 with a proxy secret set.
+
 ## 0.1.0
 
 First release.
