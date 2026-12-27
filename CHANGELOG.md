@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+- `WithMaxResponseSize` caps how much a call reads into memory: JSON answers, snapshots, thumbnails and the latest
+  frame. The default is 64 MiB (`DefaultMaxResponseSize`), checked against `Content-Length` first and then while
+  reading. Going over gives a `*TooLargeError`. `n <= 0` turns the cap off. Clips and `Do` stream and are not capped.
+  Before this only error bodies had a limit.
+- JSON answers are now read into memory before decoding, so the cap covers them too.
+- Docs: review marks are per user, and can take a few seconds to show up in `Reviews` since Frigate queues its
+  database writes.
+- The real-Frigate CI also checks the cap against the latest frame and the config.
+
 ## 0.2.0
 
 - `WithProxyAuth` sends Frigate's proxy secret (`X-Proxy-Secret`) and optional user and role headers. Frigate needs

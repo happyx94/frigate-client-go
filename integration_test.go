@@ -98,3 +98,42 @@ func TestLiveProxySecretAndCookieRefresh(t *testing.T) {
 		t.Fatal("no login on the first 401")
 	}
 }
+
+func TestLiveResponseCap(t *testing.T) {
+	env := liveEnv(t, "FRIGATE_AUTH_URL", "FRIGATE_USER", "FRIGATE_PASSWORD", "FRIGATE_PROXY_SECRET")
+	url, user, password, secret := env[0], env[1], env[2], env[3]
+	ctx := context.Background()
+	mk := func(opts ...Option) *Client {
+		t.Helper()
+		base := []Option{WithHTTPClient(insecureClient()), WithLogin(user, password), WithProxyAuth(ProxyAuth{Secret: secret})}
+		c, err := New(url, append(base, opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	// The latest frame comes through under the default cap.
+	var frame []byte
+	var err error
+	for i := 0; i < 30; i++ {
+		if frame, err = mk().LatestFrame(ctx, "test_cam", nil); err == nil {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if err != nil || len(frame) < 2 || frame[0] != 0xff || frame[1] != 0xd8 {
+		t.Fatalf("latest frame: %d bytes, %v", len(frame), err)
+	}
+
+	// A 1 KiB cap trips on the same frame and on the config JSON.
+	small := mk(WithMaxResponseSize(1024))
+	var tl *TooLargeError
+	if _, err := small.LatestFrame(ctx, "test_cam", nil); !errors.As(err, &tl) {
+		t.Fatalf("latest frame with 1 KiB cap: %v", err)
+	}
+	if _, err := small.Config(ctx); !errors.As(err, &tl) {
+		t.Fatalf("config with 1 KiB cap: %v", err)
+	}
+	t.Logf("latest frame %d bytes; 1 KiB cap: %v", len(frame), tl)
+}

@@ -135,6 +135,10 @@ Handled topics: `events`, `reviews`, `tracked_object_update`, `triggers` and `av
 - In MQTT and websocket messages, `sub_label` and `recognized_license_plate` can be a string, a `[name, score]`
   pair or null, so they decode into `frigate.ScoredName`. REST events send plain strings, with the scores in
   `Data.SubLabelScore` and `Data.RecognizedLicensePlateScore`.
+- Calls that read a whole body (JSON, snapshots, thumbnails, the latest frame) stop at 64 MiB by default and return
+  a `*TooLargeError`. Change it with `WithMaxResponseSize`; clips and `Do` stream and are not capped.
+- Review marks are per user. Frigate queues its database writes, so a mark can take a few seconds to show up in
+  `Reviews`.
 - Event boxes from the REST API are relative (0 to 1) `[x, y, w, h]`. Boxes in MQTT messages are pixels
   `[x1, y1, x2, y2]`. That is how Frigate sends them.
 

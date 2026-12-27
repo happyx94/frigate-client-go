@@ -97,12 +97,13 @@ func (c *Client) ReviewForEvent(ctx context.Context, eventID string) (*ReviewSeg
 	return &out, nil
 }
 
-// MarkReviewed marks review items as reviewed for the logged-in user.
+// MarkReviewed marks review items as reviewed for the current user. Marks are per user. Frigate
+// queues its database writes, so a mark can take a few seconds to show up in [Client.Reviews].
 func (c *Client) MarkReviewed(ctx context.Context, ids ...string) error {
 	return c.markReviewed(ctx, ids, true)
 }
 
-// MarkUnreviewed clears the reviewed mark for the logged-in user.
+// MarkUnreviewed clears the reviewed mark for the current user.
 func (c *Client) MarkUnreviewed(ctx context.Context, ids ...string) error {
 	return c.markReviewed(ctx, ids, false)
 }

@@ -7,11 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 )
+
+// DefaultMaxResponseSize is how much a call reads into memory by default: 64 MiB. See
+// [WithMaxResponseSize].
+const DefaultMaxResponseSize int64 = 64 << 20
 
 // DefaultCookieName is the JWT cookie Frigate sets on login unless auth.cookie_name says otherwise.
 const DefaultCookieName = "frigate_token"
@@ -27,6 +32,7 @@ type Client struct {
 	extraIn    [][2]string
 	extra      http.Header
 	transport  TokenTransport
+	maxBody    int64
 
 	mu      sync.Mutex
 	loginMu sync.Mutex
@@ -65,6 +71,14 @@ func WithCookieName(name string) Option {
 	return func(c *Client) { c.cookieName = name }
 }
 
+// WithMaxResponseSize sets the most a call reads into memory: JSON answers, snapshots, thumbnails and
+// the latest frame. A bigger body fails with a [*TooLargeError] instead of filling memory, for example
+// when the base URL points at the wrong server. The default is [DefaultMaxResponseSize]; n <= 0 turns
+// the cap off. Clips and [Client.Do] stream, so the cap doesn't apply to them.
+func WithMaxResponseSize(n int64) Option {
+	return func(c *Client) { c.maxBody = n }
+}
+
 // WithUserAgent sets the User-Agent header.
 func WithUserAgent(ua string) Option {
 	return func(c *Client) { c.userAgent = ua }
@@ -90,7 +104,7 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	u.RawPath = ""
 	u.RawQuery = ""
 	u.Fragment = ""
-	c := &Client{base: u, hc: http.DefaultClient, cookieName: DefaultCookieName, userAgent: "frigate-client-go"}
+	c := &Client{base: u, hc: http.DefaultClient, cookieName: DefaultCookieName, userAgent: "frigate-client-go", maxBody: DefaultMaxResponseSize}
 	for _, o := range opts {
 		o(c)
 	}
@@ -205,6 +219,40 @@ func newAPIError(resp *http.Response) *APIError {
 	return ae
 }
 
+// TooLargeError is returned when a response body is bigger than the cap set with
+// [WithMaxResponseSize].
+type TooLargeError struct {
+	Method, Path string
+	Limit        int64 // the cap that was hit, in bytes
+}
+
+func (e *TooLargeError) Error() string {
+	return fmt.Sprintf("frigate: %s %s: response is larger than %d bytes", e.Method, e.Path, e.Limit)
+}
+
+// readBody reads a 2xx body into memory, up to the configured cap.
+func (c *Client) readBody(resp *http.Response, method, path string) ([]byte, error) {
+	limit := c.maxBody
+	if limit <= 0 {
+		return io.ReadAll(resp.Body)
+	}
+	if resp.ContentLength > limit {
+		return nil, &TooLargeError{Method: method, Path: path, Limit: limit}
+	}
+	r := io.Reader(resp.Body)
+	if limit < math.MaxInt64 {
+		r = io.LimitReader(resp.Body, limit+1)
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, &TooLargeError{Method: method, Path: path, Limit: limit}
+	}
+	return b, nil
+}
+
 // Login posts user and password to /api/login and keeps the JWT Frigate returns for later requests.
 // It returns the token so you can store it and pass it to [WithToken] next time.
 func (c *Client) Login(ctx context.Context, user, password string) (string, error) {
@@ -270,7 +318,8 @@ func (c *Client) newRequest(ctx context.Context, method, path string, query url.
 
 // Do sends a request to an API path such as "/events" and returns the response when the status is
 // 2xx. The caller must close the body. body, when not nil, is sent as JSON. Non-2xx responses come
-// back as *APIError with the body already closed.
+// back as *APIError with the body already closed. The body streams, so the [WithMaxResponseSize] cap
+// doesn't apply.
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body any) (*http.Response, error) {
 	var raw []byte
 	if body != nil {
@@ -322,7 +371,8 @@ func (c *Client) relogin(ctx context.Context, rejected string) error {
 }
 
 // GetJSON fetches an API path and decodes the JSON body into v. Use it for endpoints this package
-// does not wrap.
+// does not wrap. It reads at most the [WithMaxResponseSize] cap; a bigger body gives a
+// [*TooLargeError].
 func (c *Client) GetJSON(ctx context.Context, path string, query url.Values, v any) error {
 	return c.doJSON(ctx, http.MethodGet, path, query, nil, v)
 }
@@ -337,7 +387,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+	b, err := c.readBody(resp, method, path)
+	if err != nil {
+		return err
+	}
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(v); err != nil {
 		return fmt.Errorf("frigate: decode %s %s: %w", method, path, err)
 	}
 	return nil
@@ -366,5 +420,5 @@ func (c *Client) getBytes(ctx context.Context, path string, query url.Values) ([
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	return c.readBody(resp, http.MethodGet, path)
 }
