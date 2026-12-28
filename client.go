@@ -89,13 +89,18 @@ func WithUserAgent(ua string) Option {
 func New(baseURL string, opts ...Option) (*Client, error) {
 	u, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil {
+		// url.Parse quotes the whole input, which may hold a password. Keep only the reason.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return nil, fmt.Errorf("frigate: bad base URL: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("frigate: base URL needs http or https, got %q", baseURL)
+		return nil, fmt.Errorf("frigate: base URL needs http or https, got %q", u.Redacted())
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("frigate: base URL has no host: %q", baseURL)
+		return nil, fmt.Errorf("frigate: base URL has no host: %q", u.Redacted())
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	if !strings.HasSuffix(u.Path, "/api") {

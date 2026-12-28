@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- `New` no longer repeats a rejected base URL's password in its error. A URL that fails to parse now reports just
+  the reason, and the scheme and missing host errors show the URL with the password masked.
+
 ## 0.5.0
 
 - Export cases (Frigate 0.18): `ExportCases`, `ExportCase`, `CreateExportCase`, `UpdateExportCase` and
