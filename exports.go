@@ -128,9 +128,8 @@ func (c *Client) StartExport(ctx context.Context, camera string, start, end time
 	tail := "/" + url.PathEscape(camera) + "/start/" + TimestampOf(start).String() + "/end/" + TimestampOf(end).String()
 	if opt.Timelapse {
 		id, err := c.startExport(ctx, "/export/custom"+tail, body)
-		var ae *APIError
 		// Before 0.18 there is no custom endpoint and the route itself is missing.
-		if !errors.As(err, &ae) || ae.StatusCode != http.StatusNotFound || ae.Message != "Not Found" {
+		if !missingRoute(err) {
 			return id, err
 		}
 		body["playback"] = "timelapse_25x"
@@ -156,7 +155,8 @@ func (c *Client) startExport(ctx context.Context, p string, body map[string]stri
 // WaitForExport polls until the export is done and returns it. interval defaults to one second when
 // zero or less. It gives up when ctx ends, so use [context.WithTimeout] for a time limit. On Frigate
 // 0.18 a failed or cancelled job comes back as an [*ExportFailedError]; older servers drop a failed
-// export, so the wait runs until ctx ends.
+// export, so the wait runs until ctx ends. On 0.18 an ID with neither an export nor a job returns the
+// not-found error.
 func (c *Client) WaitForExport(ctx context.Context, id string, interval time.Duration) (*Export, error) {
 	if interval <= 0 {
 		interval = time.Second
@@ -184,6 +184,9 @@ func (c *Client) WaitForExport(ctx context.Context, id string, interval time.Dur
 				return nil, err // finished, then deleted
 			case jerr != nil && !IsNotFound(jerr):
 				return nil, jerr
+			case jerr != nil && !missingRoute(jerr):
+				// 0.18 knows neither the export nor a job: a wrong ID, or a job that ended a while ago.
+				return nil, err
 			}
 		default:
 			return nil, err
@@ -200,9 +203,19 @@ func (c *Client) RenameExport(ctx context.Context, id, name string) error {
 	}
 	p := "/export/" + url.PathEscape(id)
 	if v, err := c.Version(ctx); err == nil && versionBefore(v, 0, 16) {
+		if strings.Contains(name, "/") {
+			return errors.New("frigate: this Frigate version can't take a / in an export name")
+		}
 		return c.action(ctx, http.MethodPatch, p+"/"+url.PathEscape(name), nil)
 	}
 	return c.action(ctx, http.MethodPatch, p+"/rename", map[string]string{"name": name})
+}
+
+// missingRoute reports whether err is FastAPI's own 404 for a route the server doesn't have, as opposed
+// to a 404 from Frigate, which carries a message of its own.
+func missingRoute(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.StatusCode == http.StatusNotFound && ae.Message == "Not Found"
 }
 
 // versionBefore reports whether a version such as "0.15.2-abc" is older than major.minor. It is false

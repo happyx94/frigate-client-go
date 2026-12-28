@@ -5,7 +5,8 @@
 - Exports: `StartExport` exports a camera's footage between two times, optionally from the preview footage or as a
   25x timelapse. `WaitForExport` polls until the file is ready, `Exports` and `Export` read them, `ExportVideo`
   streams the MP4 (not capped) and `ExportVideoURL` links to it. `RenameExport` and `DeleteExport` need an admin.
-  `ExportJob` reads a queued export's progress on Frigate 0.18.
+  `ExportJob` reads a queued export's progress on Frigate 0.18. On 0.18 a wait for an ID with neither an export
+  nor a job ends with the not-found error instead of polling on.
 - Works with the 0.18 endpoints and the older ones: timelapse falls back to the old playback option, delete falls
   back to the old per-export DELETE, and rename checks the version for 0.15's form.
 - Export reads send `X-Cache-Bypass`, so they skip the 5 second cache Frigate's nginx keeps for API answers and

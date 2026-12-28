@@ -183,6 +183,9 @@ func TestRenameAndDeleteExport(t *testing.T) {
 	if calls[4] != "PATCH /api/export/cam_1/Back%20gate" {
 		t.Fatal(calls)
 	}
+	if err := c.RenameExport(ctx, "cam_1", "a/b"); err == nil || len(calls) != 5 {
+		t.Fatal("slash sent in the path", calls)
+	}
 	if err := c.RenameExport(ctx, "cam_1", ""); err == nil {
 		t.Fatal("empty name accepted")
 	}
@@ -253,6 +256,9 @@ func TestWaitForExport(t *testing.T) {
 		case "/api/exports/cam_2":
 			w.WriteHeader(404)
 			w.Write([]byte(`{"success":false,"message":"Export not found"}`))
+		case "/api/exports/cam_gone", "/api/jobs/export/cam_gone":
+			w.WriteHeader(404)
+			w.Write([]byte(`{"success":false,"message":"Not found"}`))
 		case "/api/jobs/export/cam_2":
 			w.Write([]byte(`{"id":"cam_2","status":"failed","error_message":"Export failed"}`))
 		default:
@@ -270,6 +276,11 @@ func TestWaitForExport(t *testing.T) {
 	_, err = c.WaitForExport(ctx, "cam_2", time.Millisecond)
 	var fe *ExportFailedError
 	if !errors.As(err, &fe) || fe.Status != "failed" || fe.Message != "Export failed" {
+		t.Fatal(err)
+	}
+
+	// 0.18 with neither an export nor a job: a wrong ID ends the wait.
+	if _, err := c.WaitForExport(ctx, "cam_gone", time.Millisecond); !IsNotFound(err) {
 		t.Fatal(err)
 	}
 
