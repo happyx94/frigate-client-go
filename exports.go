@@ -65,10 +65,11 @@ func (e *ExportFailedError) Error() string {
 	return fmt.Sprintf("frigate: export %s %s: %s", e.ID, e.Status, e.Message)
 }
 
-// Exports lists all exports on cameras the user can see, newest first.
+// Exports lists all exports on cameras the user can see, newest first. Export reads skip the short
+// cache Frigate keeps for API answers, so they show changes made a moment ago.
 func (c *Client) Exports(ctx context.Context) ([]Export, error) {
 	var out []Export
-	if err := c.GetJSON(ctx, "/exports", nil, &out); err != nil {
+	if err := c.GetJSON(fresh(ctx), "/exports", nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -77,7 +78,7 @@ func (c *Client) Exports(ctx context.Context) ([]Export, error) {
 // Export returns one export. A missing one is an [*APIError] for which [IsNotFound] is true.
 func (c *Client) Export(ctx context.Context, id string) (*Export, error) {
 	var out Export
-	if err := c.GetJSON(ctx, "/exports/"+url.PathEscape(id), nil, &out); err != nil {
+	if err := c.GetJSON(fresh(ctx), "/exports/"+url.PathEscape(id), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -87,7 +88,7 @@ func (c *Client) Export(ctx context.Context, id string) (*Export, error) {
 // older servers answer 404.
 func (c *Client) ExportJob(ctx context.Context, id string) (*ExportJob, error) {
 	var out ExportJob
-	if err := c.GetJSON(ctx, "/jobs/export/"+url.PathEscape(id), nil, &out); err != nil {
+	if err := c.GetJSON(fresh(ctx), "/jobs/export/"+url.PathEscape(id), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -305,6 +305,14 @@ func (c *Client) Login(ctx context.Context, user, password string) (string, erro
 	return token, nil
 }
 
+type freshKey struct{}
+
+// fresh marks reads that must skip the 5 second cache Frigate's nginx keeps for JSON GETs, so a
+// change made a moment ago shows up.
+func fresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshKey{}, true)
+}
+
 func (c *Client) newRequest(ctx context.Context, method, rawURL string, body []byte, token string) (*http.Request, error) {
 	var rd io.Reader
 	if body != nil {
@@ -315,6 +323,9 @@ func (c *Client) newRequest(ctx context.Context, method, rawURL string, body []b
 		return nil, err
 	}
 	c.withHeaders(req.Header, token)
+	if ctx.Value(freshKey{}) != nil {
+		req.Header.Set("X-Cache-Bypass", "1")
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

@@ -18,6 +18,11 @@ const exportJSON = `{"id":"cam_ab12cd","camera":"cam","name":"Gate","date":17669
 
 func TestExportsListAndGet(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		// Frigate's nginx caches JSON GETs for a few seconds; export reads skip that.
+		if r.Header.Get("X-Cache-Bypass") != "1" {
+			w.WriteHeader(500)
+			return
+		}
 		switch r.URL.EscapedPath() {
 		case "/api/exports":
 			w.Write([]byte(`[` + exportJSON + `,{"id":"b","camera":"cam","name":"","date":1766800000,"video_path":"/media/frigate/exports/b.mp4","thumb_path":"","in_progress":true}]`))

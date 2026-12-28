@@ -8,6 +8,8 @@
   `ExportJob` reads a queued export's progress on Frigate 0.18.
 - Works with the 0.18 endpoints and the older ones: timelapse falls back to the old playback option, delete falls
   back to the old per-export DELETE, and rename checks the version for 0.15's form.
+- Export reads send `X-Cache-Bypass`, so they skip the 5 second cache Frigate's nginx keeps for API answers and
+  a wait or a read right after a rename sees the change.
 - The real-Frigate CI makes an export and a timelapse, downloads one, renames it and deletes both.
 
 ## 0.3.1
