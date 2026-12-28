@@ -168,6 +168,17 @@ Handled topics: `events`, `reviews`, `tracked_object_update`, `triggers` and `av
 - Event boxes from the REST API are relative (0 to 1) `[x, y, w, h]`. Boxes in MQTT messages are pixels
   `[x1, y1, x2, y2]`. That is how Frigate sends them.
 
+## Other languages
+
+The same client exists in four languages. All four cover the same REST calls: events, review items, recordings,
+exports, media, system info and login or proxy auth. They differ in what else they ship.
+
+| Language | Repo | Package | MQTT and websocket decoders | Runtime |
+| --- | --- | --- | --- | --- |
+| TypeScript / JavaScript | [frigate-client-js](https://github.com/happyx94/frigate-client-js) | [npm: `frigate-client`](https://www.npmjs.com/package/frigate-client) | Yes | No dependencies, Node 20+, Deno, Bun, browsers |
+| Rust | [frigate-client-rs](https://github.com/happyx94/frigate-client-rs) | [crates.io: `frigate-client`](https://crates.io/crates/frigate-client) | No | tokio and reqwest, MSRV 1.85 |
+| Swift | [frigate-client-swift](https://github.com/happyx94/frigate-client-swift) | [Swift Package Index: `FrigateKit`](https://swiftpackageindex.com/happyx94/frigate-client-swift) | No | No dependencies, Apple platforms, Linux, Android |
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
