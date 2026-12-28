@@ -63,17 +63,13 @@ jobs:
           echo "FRIGATE_PROXY_SECRET=$ps" >> "$GITHUB_ENV"
           mkdir -p /tmp/frigate/config /tmp/frigate/media
           cp testdata/frigate/config.yml /tmp/frigate/config/config.yml
+          for i in 1 2 3; do docker pull -q ghcr.io/blakeblackshear/frigate:0.18.4 && break; [ "$i" = 3 ] && exit 1; sleep 15; done
           docker run -d --name frigate --shm-size=256m \
             -p 5000:5000 -p 8971:8971 \
             -v /tmp/frigate/config:/config -v /tmp/frigate/media:/media/frigate \
             -e FRIGATE_PROXY_SECRET="$ps" \
             ghcr.io/blakeblackshear/frigate:0.18.4
-          ready=
-          for i in $(seq 1 90); do
-            if curl -fsS http://127.0.0.1:5000/api/version; then echo; ready=1; break; fi
-            sleep 2
-          done
-          if [ -z "$ready" ]; then docker logs frigate 2>&1 | grep -iv password | tail -100; exit 1; fi
+          bash .github/scripts/wait-for-service.sh http://127.0.0.1:5000/api/version frigate 300
           curl -fsS -o /dev/null -X POST -H 'content-type: application/json' \
             -d "{\"username\":\"$FRIGATE_USER\",\"password\":\"$pw\",\"role\":\"viewer\"}" \
             http://127.0.0.1:5000/api/users
