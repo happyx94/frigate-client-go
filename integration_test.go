@@ -523,13 +523,28 @@ func TestLiveExportCases(t *testing.T) {
 	if got := ids(ExportsQuery{CaseID: ExportsUnassigned}); !got[res.ExportIDs[0]] {
 		t.Fatalf("after unassign: %v", got)
 	}
-	if err := admin.AssignExports(ctx, "no_such_case", res.ExportIDs[0]); !IsNotFound(err) {
+	if err := admin.AssignExports(ctx, "no_such_case", res.ExportIDs[0]); !IsNotFound(err) || errors.Is(err, errors.ErrUnsupported) {
 		t.Fatalf("assign to missing case: %v", err)
+	}
+
+	// Deleting a case keeps its exports unless asked.
+	kept := res.ExportIDs[len(res.ExportIDs)-1]
+	if err := admin.DeleteExportCase(ctx, res.CaseID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExportCase(ctx, res.CaseID); !IsNotFound(err) {
+		t.Fatalf("after case delete: %v", err)
+	}
+	if e, err := c.Export(ctx, kept); err != nil || e.CaseID != "" {
+		t.Fatalf("export after case delete: %+v %v", e, err)
+	}
+	if got := ids(ExportsQuery{CaseID: ExportsUnassigned}); !got[kept] {
+		t.Fatalf("not unassigned after case delete: %v", got)
 	}
 
 	// Bulk delete is all or nothing.
 	forbidden("delete", c.DeleteExports(ctx, res.ExportIDs...))
-	if err := admin.DeleteExports(ctx, res.ExportIDs[0], "no_such_export"); !IsNotFound(err) {
+	if err := admin.DeleteExports(ctx, res.ExportIDs[0], "no_such_export"); !IsNotFound(err) || errors.Is(err, errors.ErrUnsupported) {
 		t.Fatalf("delete with a missing ID: %v", err)
 	}
 	if _, err := c.Export(ctx, res.ExportIDs[0]); err != nil {
@@ -544,13 +559,6 @@ func TestLiveExportCases(t *testing.T) {
 		}
 	}
 
-	// Deleting a case keeps its exports unless asked.
-	if err := admin.DeleteExportCase(ctx, res.CaseID, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.ExportCase(ctx, res.CaseID); !IsNotFound(err) {
-		t.Fatalf("after case delete: %v", err)
-	}
 	if err := admin.DeleteExportCase(ctx, kase.ID, true); err != nil {
 		t.Fatal(err)
 	}

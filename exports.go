@@ -69,7 +69,7 @@ type ExportOptions struct {
 	// Timelapse speeds the export up 25 times. On Frigate 0.18 it uses the custom export endpoint with
 	// Frigate's default timelapse settings; older servers get the timelapse_25x playback option.
 	Timelapse bool
-	// CaseID puts the export in an existing export case. Needs Frigate 0.18; on older servers
+	// CaseID puts the export in an existing export case, which needs an admin. Needs Frigate 0.18; on older servers
 	// StartExport returns an error wrapping [errors.ErrUnsupported] instead of dropping it.
 	CaseID string
 }
@@ -125,7 +125,8 @@ func (c *Client) Export(ctx context.Context, id string) (*Export, error) {
 		return &out, nil
 	}
 	// Frigate 0.18 answers 500 for an export that is in a case, because it can't encode the case's
-	// dates. The list has the same fields, so look there before giving up.
+	// dates. The list has the same fields, so look there before giving up. That costs a second request
+	// per call, which a WaitForExport poll on such an export pays each time.
 	var ae *APIError
 	if errors.As(err, &ae) && ae.StatusCode == http.StatusInternalServerError {
 		if list, lerr := c.Exports(ctx); lerr == nil {
@@ -151,7 +152,7 @@ func (c *Client) ExportJob(ctx context.Context, id string) (*ExportJob, error) {
 
 func checkExportBound(t time.Time) error {
 	if t.IsZero() || !t.After(time.Unix(0, 0)) || t.Year() >= 10000 {
-		return fmt.Errorf("frigate: StartExport bound %v is out of range", t)
+		return fmt.Errorf("bound %v is out of range", t)
 	}
 	return nil
 }
@@ -161,11 +162,10 @@ func checkExportBound(t time.Time) error {
 // [Client.WaitForExport] to wait for the file. It answers 400 when nothing was recorded in the range.
 // Both bounds must be set, after the Unix epoch and before the year 10000, with end after start.
 func (c *Client) StartExport(ctx context.Context, camera string, start, end time.Time, opt *ExportOptions) (string, error) {
-	if err := checkExportBound(start); err != nil {
-		return "", err
-	}
-	if err := checkExportBound(end); err != nil {
-		return "", err
+	for _, t := range []time.Time{start, end} {
+		if err := checkExportBound(t); err != nil {
+			return "", fmt.Errorf("frigate: StartExport %w", err)
+		}
 	}
 	if !end.After(start) {
 		return "", errors.New("frigate: StartExport needs an end after start")
@@ -309,6 +309,7 @@ func (c *Client) DeleteExports(ctx context.Context, ids ...string) error {
 	if err := checkIDs("DeleteExports", ids); err != nil {
 		return err
 	}
+	ids = uniqueIDs(ids)
 	err := c.action(ctx, http.MethodPost, "/exports/delete", map[string][]string{"ids": ids})
 	// Before 0.18 each export had its own DELETE.
 	if !methodNotAllowed(err) {

@@ -89,12 +89,27 @@ func (c *Client) FindExports(ctx context.Context, q ExportsQuery) ([]Export, err
 	return out, nil
 }
 
-// unsupported wraps err, or makes a new error, saying what needs Frigate 0.18.
+// unsupported says what needs Frigate 0.18. It wraps errors.ErrUnsupported only, so an older server's
+// 404 for a missing route doesn't also read as [IsNotFound].
 func unsupported(feature string, err error) error {
 	if err == nil {
 		return fmt.Errorf("frigate: %s need Frigate 0.18 or newer: %w", feature, errors.ErrUnsupported)
 	}
-	return fmt.Errorf("frigate: %s need Frigate 0.18 or newer: %w (%w)", feature, errors.ErrUnsupported, err)
+	return fmt.Errorf("frigate: %s need Frigate 0.18 or newer: %w (server said: %v)", feature, errors.ErrUnsupported, err)
+}
+
+// uniqueIDs drops repeats, keeping the first of each. Frigate's bulk calls compare the number of
+// exports found with the number of IDs sent, so a repeat would read as a missing export.
+func uniqueIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func methodNotAllowed(err error) bool {
@@ -210,7 +225,7 @@ func (c *Client) AssignExports(ctx context.Context, caseID string, ids ...string
 	if err := checkIDs("AssignExports", ids); err != nil {
 		return err
 	}
-	body := map[string]any{"ids": ids, "export_case_id": nil}
+	body := map[string]any{"ids": uniqueIDs(ids), "export_case_id": nil}
 	if caseID != "" {
 		body["export_case_id"] = caseID
 	}
@@ -242,7 +257,7 @@ type BatchExportItem struct {
 // BatchExportOptions says which case a [Client.StartExports] batch goes into. With neither field set
 // the exports belong to no case.
 type BatchExportOptions struct {
-	// CaseID adds the exports to an existing case. Frigate allows this for admins only.
+	// CaseID adds the exports to an existing case, which needs an admin.
 	CaseID string
 	// NewCaseName makes a new case for the batch when CaseID is empty. Any user who can see the
 	// cameras can do this. Frigate drops the new case again if no export could be queued.
@@ -305,7 +320,7 @@ func (c *Client) StartExports(ctx context.Context, items []BatchExportItem, opt 
 		}
 		for _, t := range []time.Time{it.Start, it.End} {
 			if err := checkExportBound(t); err != nil {
-				return nil, fmt.Errorf("frigate: StartExports item %d: %w", i, err)
+				return nil, fmt.Errorf("frigate: StartExports item %d %w", i, err)
 			}
 		}
 		if !it.End.After(it.Start) {
@@ -323,17 +338,19 @@ func (c *Client) StartExports(ctx context.Context, items []BatchExportItem, opt 
 // exportThumbPath maps the thumbnail's path on the Frigate host to the path nginx serves it under.
 func exportThumbPath(e Export) (string, error) {
 	const media = "/media/frigate"
-	if rest, ok := strings.CutPrefix(e.ThumbPath, media); ok && strings.HasPrefix(rest, "/clips/") && !strings.Contains(rest, "/../") {
-		return rest, nil
+	if rest, ok := strings.CutPrefix(e.ThumbPath, media); ok && strings.HasPrefix(rest, "/") {
+		if clean := path.Clean(rest); strings.HasPrefix(clean, "/clips/") {
+			return clean, nil
+		}
 	}
 	base := path.Base(e.ThumbPath)
-	if e.ThumbPath == "" || base == "/" || base == "." {
+	if e.ThumbPath == "" || base == "/" || base == "." || base == ".." {
 		return "", errors.New("frigate: export has no thumbnail")
 	}
 	return "/clips/export/" + base, nil
 }
 
-// ExportThumbnailURL returns the URL of an export's thumbnail, a WebP image served next to the API
+// ExportThumbnailURL returns the URL of an export's thumbnail, a WebP or JPEG image served next to the API
 // behind the same auth. It is empty when the export has no thumbnail.
 func (c *Client) ExportThumbnailURL(e Export) string {
 	p, err := exportThumbPath(e)

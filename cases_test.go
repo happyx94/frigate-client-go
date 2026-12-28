@@ -141,7 +141,7 @@ func TestExportCases(t *testing.T) {
 	if err := c.AssignExports(ctx, "c1", "a", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AssignExports(ctx, "", "a"); err != nil {
+	if err := c.AssignExports(ctx, "", "a", "a"); err != nil {
 		t.Fatal(err)
 	}
 	want := []call{
@@ -190,6 +190,11 @@ func TestExportCases(t *testing.T) {
 func TestExportCasesUnsupported(t *testing.T) {
 	// A 0.17 server: no /cases route at all, and the 0.18 POST routes collide with GET /exports/{id}.
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/cases/empty/download" {
+			w.WriteHeader(404)
+			w.Write([]byte(`{"success":false,"message":"No exports available to download."}`))
+			return
+		}
 		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/exports/") {
 			w.WriteHeader(405)
 			w.Write([]byte(`{"detail":"Method Not Allowed"}`))
@@ -208,10 +213,17 @@ func TestExportCasesUnsupported(t *testing.T) {
 	_, e3 := c.ExportJobs(ctx)
 	_, e4 := c.StartExports(ctx, []BatchExportItem{{Camera: "cam", Start: time.Unix(100, 0), End: time.Unix(200, 0)}}, nil)
 	_, e5 := c.StartExport(ctx, "cam", time.Unix(100, 0), time.Unix(200, 0), &ExportOptions{CaseID: "c1"})
-	for i, err := range []error{e1, e2, e3, e4, e5, c.AssignExports(ctx, "c1", "a"), c.DeleteExportCase(ctx, "c1", false)} {
-		if !errors.Is(err, errors.ErrUnsupported) {
+	_, e6 := c.ExportCaseArchive(ctx, "c1")
+	name := "x"
+	for i, err := range []error{e1, e2, e3, e4, e5, e6, c.AssignExports(ctx, "c1", "a"), c.DeleteExportCase(ctx, "c1", false),
+		c.UpdateExportCase(ctx, "c1", ExportCaseUpdate{Name: &name})} {
+		if !errors.Is(err, errors.ErrUnsupported) || IsNotFound(err) {
 			t.Fatalf("call %d: %v", i, err)
 		}
+	}
+	// Frigate's own 404 stays a plain not-found.
+	if _, err := c.ExportCaseArchive(ctx, "empty"); !IsNotFound(err) || errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("empty case: %v", err)
 	}
 }
 
@@ -231,7 +243,7 @@ func TestDeleteExportsFallback(t *testing.T) {
 		}
 		w.Write([]byte(`{"success":true,"message":"ok"}`))
 	})
-	err := c.DeleteExports(context.Background(), "a", "bad", "c")
+	err := c.DeleteExports(context.Background(), "a", "a", "bad", "c")
 	want := "POST /api/exports/delete,DELETE /api/export/a,DELETE /api/export/bad"
 	if !IsNotFound(err) || strings.Join(got, ",") != want {
 		t.Fatalf("%v %v", got, err)
@@ -296,6 +308,14 @@ func TestStartExports(t *testing.T) {
 		t.Fatalf("body %s", b)
 	}
 
+	full := make([]BatchExportItem, MaxBatchExports)
+	for i := range full {
+		full[i] = BatchExportItem{Camera: "cam", Start: time.Unix(100, 0), End: time.Unix(200, 0)}
+	}
+	if _, err := c.StartExports(ctx, full, nil); err != nil || len(body["items"].([]any)) != MaxBatchExports {
+		t.Fatalf("full batch: %v", err)
+	}
+
 	bad := [][]BatchExportItem{
 		nil,
 		make([]BatchExportItem, MaxBatchExports+1),
@@ -355,6 +375,12 @@ func TestExportThumbnailAndArchive(t *testing.T) {
 	}
 	if u := c.ExportThumbnailURL(Export{ThumbPath: "/media/frigate/clips/../../etc/x.webp"}); !strings.HasSuffix(u, "/clips/export/x.webp") {
 		t.Fatalf("dot dot url %s", u)
+	}
+	if u := c.ExportThumbnailURL(Export{ThumbPath: "/media/frigate/clips/.."}); u != "" {
+		t.Fatalf("trailing dot dot url %s", u)
+	}
+	if u := c.ExportThumbnailURL(Export{ThumbPath: "/media/frigate/clips/export/imp.jpg"}); !strings.HasSuffix(u, "/clips/export/imp.jpg") {
+		t.Fatalf("jpg url %s", u)
 	}
 	if u := c.ExportCaseArchiveURL("c1"); !strings.HasSuffix(u, "/api/cases/c1/download") {
 		t.Fatalf("archive url %s", u)

@@ -46,8 +46,8 @@ for _, e := range events {
 
 Also covered: review items (`Reviews`, `MarkReviewed`), sub labels, descriptions, retain and delete, manual events
 (`CreateEvent`, `EndEvent`), recordings (`Recordings`, `RecordingsSummary`, `RecordingDays`, `RecordingGaps`,
-`RecordingClip`), exports and export cases (`StartExport`, `StartExports`, `WaitForExport`, `ExportVideo`, `ExportCases`, `DeleteExports`),
-snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and `/version`. For anything else,
+`RecordingClip`), exports and export cases (`StartExport`, `StartExports`, `WaitForExport`, `ExportVideo`,
+`ExportCases`, `DeleteExports`), snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and `/version`. For anything else,
 `GetJSON` and `Do` send an authenticated request to any API path.
 
 ### Exports
@@ -83,11 +83,12 @@ mine, err := c.FindExports(ctx, frigate.ExportsQuery{CaseID: res.CaseID})
 ```
 
 `ExportCases`, `ExportCase`, `CreateExportCase`, `UpdateExportCase` and `DeleteExportCase` manage cases,
-`AssignExports` moves exports in or out of one, `DeleteExports` deletes several at once, `ExportJobs` lists queued
-and running exports and `ExportThumbnail` fetches an export's preview image. Changing cases and deleting need an
-admin; any user can start a batch into a new case. On older servers these calls return an error wrapping
-`errors.ErrUnsupported`, except `DeleteExports`, which deletes one export at a time there, and `FindExports`,
-which filters on the client.
+`AssignExports` moves exports in or out of one, `DeleteExports` deletes several at once and `ExportJobs` lists
+queued and running exports. Changing cases, filing into an existing case and deleting need an admin; any user who
+can see the cameras can start a batch into a new case. On older servers these calls return an error wrapping
+`errors.ErrUnsupported` (check for it before `IsNotFound`), except `DeleteExports`, which deletes one export at a
+time there, and `FindExports`, which filters on the client. `ExportThumbnail` fetches an export's preview image on
+any version.
 
 ## Auth
 
