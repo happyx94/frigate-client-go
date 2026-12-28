@@ -12,6 +12,11 @@ func TestBadBaseURLHidesPassword(t *testing.T) {
 		"http://u:s3cret@h:bad/",
 		"ftp://u:s3cret@h",
 		"http://u:s3cret@",
+		"u:s3cret@h:5000",
+		"http:/u:s3cret@h",
+		"http:u:s3cret@h",
+		"http://u:pa/s3cret@h",
+		"http://u:s3cret/x@h",
 	} {
 		_, err := New(raw)
 		if err == nil {

@@ -2,8 +2,8 @@
 
 ## 0.5.1
 
-- `New` no longer repeats a rejected base URL's password in its error. A URL that fails to parse now reports just
-  the reason, and the scheme and missing host errors show the URL with the password masked.
+- `New` no longer repeats a rejected base URL in its error, since a malformed one can carry a password where it
+  can't be masked. The errors now just say what is wrong, and a parse failure no longer wraps a `*url.Error`.
 
 ## 0.5.0
 
