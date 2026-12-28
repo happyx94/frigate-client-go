@@ -46,7 +46,7 @@ for _, e := range events {
 
 Also covered: review items (`Reviews`, `MarkReviewed`), sub labels, descriptions, retain and delete, manual events
 (`CreateEvent`, `EndEvent`), recordings (`Recordings`, `RecordingsSummary`, `RecordingDays`, `RecordingGaps`,
-`RecordingClip`), exports (`StartExport`, `WaitForExport`, `ExportVideo`, `RenameExport`, `DeleteExport`),
+`RecordingClip`), exports and export cases (`StartExport`, `StartExports`, `WaitForExport`, `ExportVideo`, `ExportCases`, `DeleteExports`),
 snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and `/version`. For anything else,
 `GetJSON` and `Do` send an authenticated request to any API path.
 
@@ -67,6 +67,27 @@ video, err := c.ExportVideo(ctx, *e) // or link to c.ExportVideoURL(*e)
 ```
 
 Exports run in the background on the server and stay until deleted. Renaming and deleting need an admin.
+
+### Export cases
+
+Frigate 0.18 can group exports into cases, start many exports in one call and delete or move them in bulk.
+
+```go
+res, err := c.StartExports(ctx, []frigate.BatchExportItem{
+	{Camera: "front_door", Start: t1, End: t2, Name: "Arrives"},
+	{Camera: "driveway", Start: t3, End: t4, Name: "Leaves"},
+}, &frigate.BatchExportOptions{NewCaseName: "Package drop"})
+// wait on each of res.ExportIDs, then:
+zip, err := c.ExportCaseArchive(ctx, res.CaseID) // every finished export in the case
+mine, err := c.FindExports(ctx, frigate.ExportsQuery{CaseID: res.CaseID})
+```
+
+`ExportCases`, `ExportCase`, `CreateExportCase`, `UpdateExportCase` and `DeleteExportCase` manage cases,
+`AssignExports` moves exports in or out of one, `DeleteExports` deletes several at once, `ExportJobs` lists queued
+and running exports and `ExportThumbnail` fetches an export's preview image. Changing cases and deleting need an
+admin; any user can start a batch into a new case. On older servers these calls return an error wrapping
+`errors.ErrUnsupported`, except `DeleteExports`, which deletes one export at a time there, and `FindExports`,
+which filters on the client.
 
 ## Auth
 
@@ -163,6 +184,8 @@ Handled topics: `events`, `reviews`, `tracked_object_update`, `triggers` and `av
 - Frigate 0.18 changed the export endpoints: timelapses moved to a custom export endpoint, deletes became a bulk
   call, and queued exports got a jobs API. The export calls handle both, back to 0.15. On servers before 0.18 a
   failed export just disappears, so `WaitForExport` runs until its context ends.
+- Frigate 0.18.4 answers 500 to `GET /exports/{id}` for an export that is in a case, because it can't encode the
+  case's dates. `Export` and `WaitForExport` then find the export in the list instead.
 - Review marks are per user. Frigate queues its database writes, so a mark can take a few seconds to show up in
   `Reviews`.
 - Event boxes from the REST API are relative (0 to 1) `[x, y, w, h]`. Boxes in MQTT messages are pixels

@@ -2,6 +2,7 @@ package frigate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,40 @@ type Export struct {
 	VideoPath  string    `json:"video_path"` // path on the Frigate host; see [Client.ExportVideoURL]
 	ThumbPath  string    `json:"thumb_path"`
 	InProgress bool      `json:"in_progress"`
+	// CaseID is the export case the export belongs to, or empty. Cases need Frigate 0.18.
+	CaseID string `json:"export_case_id,omitempty"`
+}
+
+// UnmarshalJSON reads the case from export_case, which Frigate sends as an ID in lists and as the
+// whole case object for a single export, or from export_case_id.
+func (e *Export) UnmarshalJSON(b []byte) error {
+	type plain Export
+	var aux struct {
+		plain
+		Case json.RawMessage `json:"export_case"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*e = Export(aux.plain)
+	if e.CaseID == "" && len(aux.Case) > 0 {
+		e.CaseID = caseRef(aux.Case)
+	}
+	return nil
+}
+
+func caseRef(raw json.RawMessage) string {
+	var id string
+	if json.Unmarshal(raw, &id) == nil {
+		return id
+	}
+	var obj struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj.ID
+	}
+	return ""
 }
 
 // ExportOptions are optional settings for [Client.StartExport].
@@ -34,6 +69,9 @@ type ExportOptions struct {
 	// Timelapse speeds the export up 25 times. On Frigate 0.18 it uses the custom export endpoint with
 	// Frigate's default timelapse settings; older servers get the timelapse_25x playback option.
 	Timelapse bool
+	// CaseID puts the export in an existing export case. Needs Frigate 0.18; on older servers
+	// StartExport returns an error wrapping [errors.ErrUnsupported] instead of dropping it.
+	CaseID string
 }
 
 // ExportJob is the state of a queued or recent export, from [Client.ExportJob]. Frigate 0.18 added
@@ -48,6 +86,10 @@ type ExportJob struct {
 	ErrorMessage    string    `json:"error_message"`
 	CurrentStep     string    `json:"current_step"`
 	ProgressPercent float64   `json:"progress_percent"`
+	JobType         string    `json:"job_type"`
+	CaseID          string    `json:"export_case_id"`
+	RequestStart    Timestamp `json:"request_start_time"` // start of the range asked for
+	RequestEnd      Timestamp `json:"request_end_time"`
 }
 
 // ExportFailedError is returned by [Client.WaitForExport] when Frigate reports the export job as failed
@@ -78,10 +120,23 @@ func (c *Client) Exports(ctx context.Context) ([]Export, error) {
 // Export returns one export. A missing one is an [*APIError] for which [IsNotFound] is true.
 func (c *Client) Export(ctx context.Context, id string) (*Export, error) {
 	var out Export
-	if err := c.GetJSON(fresh(ctx), "/exports/"+url.PathEscape(id), nil, &out); err != nil {
-		return nil, err
+	err := c.GetJSON(fresh(ctx), "/exports/"+url.PathEscape(id), nil, &out)
+	if err == nil {
+		return &out, nil
 	}
-	return &out, nil
+	// Frigate 0.18 answers 500 for an export that is in a case, because it can't encode the case's
+	// dates. The list has the same fields, so look there before giving up.
+	var ae *APIError
+	if errors.As(err, &ae) && ae.StatusCode == http.StatusInternalServerError {
+		if list, lerr := c.Exports(ctx); lerr == nil {
+			for i := range list {
+				if list[i].ID == id {
+					return &list[i], nil
+				}
+			}
+		}
+	}
+	return nil, err
 }
 
 // ExportJob returns the job behind an export that was started recently. Needs Frigate 0.18 or newer;
@@ -124,6 +179,13 @@ func (c *Client) StartExport(ctx context.Context, camera string, start, end time
 	}
 	if opt.Name != "" {
 		body["name"] = opt.Name
+	}
+	if opt.CaseID != "" {
+		// Older servers ignore the field and would file the export under no case.
+		if v, err := c.Version(ctx); err == nil && versionBefore(v, 0, 18) {
+			return "", unsupported("export cases", nil)
+		}
+		body["export_case_id"] = opt.CaseID
 	}
 	tail := "/" + url.PathEscape(camera) + "/start/" + TimestampOf(start).String() + "/end/" + TimestampOf(end).String()
 	if opt.Timelapse {
@@ -236,13 +298,28 @@ func versionBefore(v string, major, minor int) bool {
 // DeleteExport deletes an export and its file. It needs an admin, and Frigate refuses while the export
 // is still being written.
 func (c *Client) DeleteExport(ctx context.Context, id string) error {
-	err := c.action(ctx, http.MethodPost, "/exports/delete", map[string][]string{"ids": {id}})
-	var ae *APIError
-	// Before 0.18 each export had its own DELETE.
-	if errors.As(err, &ae) && ae.StatusCode == http.StatusMethodNotAllowed {
-		return c.action(ctx, http.MethodDelete, "/export/"+url.PathEscape(id), nil)
+	return c.DeleteExports(ctx, id)
+}
+
+// DeleteExports deletes several exports and their files in one call. It needs an admin. On Frigate 0.18
+// it is all or nothing: if one ID is unknown (404) or one export is still being written (400), none
+// are deleted. Older servers have no bulk delete, so each export is deleted in turn and the first
+// failure stops the rest.
+func (c *Client) DeleteExports(ctx context.Context, ids ...string) error {
+	if err := checkIDs("DeleteExports", ids); err != nil {
+		return err
 	}
-	return err
+	err := c.action(ctx, http.MethodPost, "/exports/delete", map[string][]string{"ids": ids})
+	// Before 0.18 each export had its own DELETE.
+	if !methodNotAllowed(err) {
+		return err
+	}
+	for _, id := range ids {
+		if err := c.action(ctx, http.MethodDelete, "/export/"+url.PathEscape(id), nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func exportFilePath(e Export) (string, error) {

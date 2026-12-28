@@ -345,3 +345,216 @@ func TestLiveExports(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveExportCases(t *testing.T) {
+	env := liveEnv(t, "FRIGATE_AUTH_URL", "FRIGATE_USER", "FRIGATE_PASSWORD", "FRIGATE_PROXY_SECRET", "FRIGATE_INTERNAL_URL")
+	url, user, password, secret, internal := env[0], env[1], env[2], env[3], env[4]
+	ctx := context.Background()
+	c, err := New(url, WithHTTPClient(insecureClient()), WithLogin(user, password), WithProxyAuth(ProxyAuth{Secret: secret}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := New(internal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []Recording
+	for i := 0; i < 90; i++ {
+		recs, err = c.Recordings(ctx, "test_cam", time.Time{}, time.Time{})
+		if err == nil && len(recs) >= 2 {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if err != nil || len(recs) < 2 {
+		t.Fatalf("recordings: %d, %v", len(recs), err)
+	}
+	start, end := recs[0].StartTime.Time(), recs[1].EndTime.Time()
+	wait := func(id string) *Export {
+		t.Helper()
+		wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		e, err := c.WaitForExport(wctx, id, 500*time.Millisecond)
+		if err != nil {
+			t.Fatalf("wait %s: %v", id, err)
+		}
+		return e
+	}
+	var ae *APIError
+	forbidden := func(what string, err error) {
+		t.Helper()
+		if !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
+			t.Fatalf("viewer %s: %v", what, err)
+		}
+	}
+
+	// Making a case needs an admin; anyone can read them.
+	_, err = c.CreateExportCase(ctx, "viewer case", "")
+	forbidden("create case", err)
+	kase, err := admin.CreateExportCase(ctx, "ci case", "made by CI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.DeleteExportCase(context.Background(), kase.ID, true) })
+	if kase.ID == "" || kase.Name != "ci case" || kase.Description != "made by CI" || kase.CreatedAt.IsZero() {
+		t.Fatalf("case: %+v", kase)
+	}
+	if k, err := c.ExportCase(ctx, kase.ID); err != nil || k.Name != "ci case" {
+		t.Fatalf("get case: %+v %v", k, err)
+	}
+	if _, err := c.ExportCase(ctx, "no_such_case"); !IsNotFound(err) || errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("missing case: %v", err)
+	}
+	newName := "ci case renamed"
+	if err := admin.UpdateExportCase(ctx, kase.ID, ExportCaseUpdate{Name: &newName}); err != nil {
+		t.Fatal(err)
+	}
+	cases, err := c.ExportCases(ctx)
+	found := false
+	for _, k := range cases {
+		found = found || (k.ID == kase.ID && k.Name == newName && k.Description == "made by CI")
+	}
+	if err != nil || !found {
+		t.Fatalf("cases after update: %+v %v", cases, err)
+	}
+
+	// An export started straight into the case.
+	id, err := admin.StartExport(ctx, "test_cam", start, end, &ExportOptions{Name: "ci case export", CaseID: kase.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := wait(id)
+	if e.CaseID != kase.ID {
+		t.Fatalf("case export: %+v", e)
+	}
+	if resp, err := c.Do(fresh(ctx), http.MethodGet, "/exports/"+id, nil, nil); err == nil {
+		resp.Body.Close()
+		t.Logf("GET /exports/{id} for an export in a case: %d", resp.StatusCode)
+	} else {
+		t.Logf("GET /exports/{id} for an export in a case: %v", err)
+	}
+	ids := func(q ExportsQuery) map[string]bool {
+		t.Helper()
+		list, err := c.FindExports(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, x := range list {
+			out[x.ID] = true
+		}
+		return out
+	}
+	if got := ids(ExportsQuery{CaseID: kase.ID}); len(got) != 1 || !got[id] {
+		t.Fatalf("by case: %v", got)
+	}
+	if got := ids(ExportsQuery{CaseID: ExportsUnassigned}); got[id] {
+		t.Fatalf("unassigned has it: %v", got)
+	}
+	if got := ids(ExportsQuery{Cameras: []string{"not_a_cam"}}); len(got) != 0 {
+		t.Fatalf("other camera: %v", got)
+	}
+	if got := ids(ExportsQuery{Cameras: []string{"test_cam"}, After: start.Add(-time.Second), Before: end}); !got[id] {
+		t.Fatalf("camera and dates: %v", got)
+	}
+
+	// The thumbnail is served next to the API.
+	if e.ThumbPath != "" {
+		img, err := c.ExportThumbnail(ctx, *e)
+		if err != nil || len(img) == 0 {
+			t.Fatalf("thumbnail: %d bytes, %v", len(img), err)
+		}
+	}
+
+	// A viewer can batch exports into a new case, but not into an existing one.
+	_, err = c.StartExports(ctx, []BatchExportItem{{Camera: "test_cam", Start: start, End: end}}, &BatchExportOptions{CaseID: kase.ID})
+	forbidden("batch into a case", err)
+	res, err := c.StartExports(ctx, []BatchExportItem{
+		{Camera: "test_cam", Start: start, End: end, Name: "ci batch 1", ClientItemID: "one"},
+		{Camera: "test_cam", Start: time.Unix(1000, 0), End: time.Unix(1030, 0), ClientItemID: "empty"},
+		{Camera: "test_cam", Start: start, End: end, Name: "ci batch 2", ClientItemID: "two"},
+	}, &BatchExportOptions{NewCaseName: "ci batch case"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CaseID != "" {
+		t.Cleanup(func() { _ = admin.DeleteExportCase(context.Background(), res.CaseID, true) })
+	}
+	if res.CaseID == "" || len(res.ExportIDs) != 2 || len(res.Results) != 3 ||
+		!res.Results[0].Success || res.Results[0].ClientItemID != "one" ||
+		res.Results[1].Success || res.Results[1].ItemIndex != 1 || res.Results[1].Error == "" ||
+		!res.Results[2].Success || res.Results[2].ClientItemID != "two" {
+		t.Fatalf("batch: %+v", res)
+	}
+	if _, err := c.ExportJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range res.ExportIDs {
+		if e := wait(x); e.CaseID != res.CaseID {
+			t.Fatalf("batch export %s: %+v", x, e)
+		}
+	}
+	if got := ids(ExportsQuery{CaseID: res.CaseID}); len(got) != 2 {
+		t.Fatalf("batch case: %v", got)
+	}
+
+	// The case downloads as one zip.
+	rc, err := c.ExportCaseArchive(ctx, res.CaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := io.ReadAll(io.LimitReader(rc, 4))
+	rc.Close()
+	if err != nil || string(head) != "PK\x03\x04" {
+		t.Fatalf("archive: %q %v", head, err)
+	}
+
+	// Moving exports between cases needs an admin.
+	forbidden("assign", c.AssignExports(ctx, kase.ID, res.ExportIDs[0]))
+	if err := admin.AssignExports(ctx, kase.ID, res.ExportIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(ExportsQuery{CaseID: kase.ID}); len(got) != 2 || !got[res.ExportIDs[0]] {
+		t.Fatalf("after assign: %v", got)
+	}
+	if err := admin.AssignExports(ctx, "", res.ExportIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(ExportsQuery{CaseID: ExportsUnassigned}); !got[res.ExportIDs[0]] {
+		t.Fatalf("after unassign: %v", got)
+	}
+	if err := admin.AssignExports(ctx, "no_such_case", res.ExportIDs[0]); !IsNotFound(err) {
+		t.Fatalf("assign to missing case: %v", err)
+	}
+
+	// Bulk delete is all or nothing.
+	forbidden("delete", c.DeleteExports(ctx, res.ExportIDs...))
+	if err := admin.DeleteExports(ctx, res.ExportIDs[0], "no_such_export"); !IsNotFound(err) {
+		t.Fatalf("delete with a missing ID: %v", err)
+	}
+	if _, err := c.Export(ctx, res.ExportIDs[0]); err != nil {
+		t.Fatalf("deleted anyway: %v", err)
+	}
+	if err := admin.DeleteExports(ctx, res.ExportIDs...); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range res.ExportIDs {
+		if _, err := c.Export(ctx, x); !IsNotFound(err) {
+			t.Fatalf("after delete %s: %v", x, err)
+		}
+	}
+
+	// Deleting a case keeps its exports unless asked.
+	if err := admin.DeleteExportCase(ctx, res.CaseID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExportCase(ctx, res.CaseID); !IsNotFound(err) {
+		t.Fatalf("after case delete: %v", err)
+	}
+	if err := admin.DeleteExportCase(ctx, kase.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Export(ctx, id); !IsNotFound(err) {
+		t.Fatalf("case delete kept its export: %v", err)
+	}
+}
