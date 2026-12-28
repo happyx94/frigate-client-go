@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1
+
+- `RecordingsSummary` sorts days and hours newest first. Frigate builds the summary one UTC offset at a time, so
+  across a DST change it sent the older days first and split the day of the change. The
+  hour repeated when clocks go back lists the later one first.
+- `RecordingGaps` refuses bounds at or before the Unix epoch, or in the year 10000 or later, before sending. Frigate
+  walks the range one step at a time, so a far-off bound ties it up for hours or for good. A caller that passed
+  `time.Unix(0, 0)` for "from the start" now gets an error; use a real start time. Scale is capped at 2^31-1 seconds,
+  like the other clients.
+- The real-Frigate CI checks gaps exactly instead of allowing up to half the span missing.
+
 ## 0.3.0
 
 - Recordings: `Recordings` lists a camera's segments in a time range, `RecordingsSummary` gives recorded hours per

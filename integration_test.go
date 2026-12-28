@@ -201,21 +201,25 @@ func TestLiveRecordings(t *testing.T) {
 		t.Fatalf("days for unknown camera: %v, %v", other, err)
 	}
 
-	// The 1970 hour is one gap; the span of the segments themselves is mostly covered.
+	// The 1970 hour is one gap. Frigate counts a step as recorded when any segment overlaps it, so
+	// the recorded span in one step, and the inside of a segment at 1 s steps, have no gaps.
 	gaps, err := c.RecordingGaps(ctx, []string{"test_cam"}, time.Unix(1000, 0), time.Unix(4600, 0), 0)
 	if err != nil || len(gaps) != 1 || gaps[0].StartTime != 1000 || gaps[0].EndTime != 4600 {
 		t.Fatalf("gaps in 1970: %+v, %v", gaps, err)
 	}
-	covered, err := c.RecordingGaps(ctx, nil, first.StartTime.Time(), last.EndTime.Time(), 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
+	span := time.Duration((float64(last.EndTime-first.StartTime) + 2) * float64(time.Second))
+	covered, err := c.RecordingGaps(ctx, []string{"test_cam"}, first.StartTime.Time(), last.EndTime.Time(), span)
+	if err != nil || len(covered) != 0 {
+		t.Fatalf("gaps in the recorded span: %+v, %v", covered, err)
 	}
-	var missing Timestamp
-	for _, g := range covered {
-		missing += g.EndTime - g.StartTime
-	}
-	if span := last.EndTime - first.StartTime; missing > span/2 {
-		t.Fatalf("gaps cover %vs of a %vs recorded span: %+v", missing, span, covered)
+	for _, r := range []Recording{first, last} {
+		if r.EndTime-r.StartTime <= 2 {
+			continue
+		}
+		inside, err := c.RecordingGaps(ctx, []string{"test_cam"}, (r.StartTime + 0.5).Time(), (r.EndTime - 0.5).Time(), time.Second)
+		if err != nil || len(inside) != 0 {
+			t.Fatalf("gaps inside segment %+v: %+v, %v", r, inside, err)
+		}
 	}
 
 	// A clip of the last two segments is a fragmented MP4.
@@ -234,5 +238,5 @@ func TestLiveRecordings(t *testing.T) {
 	if !errors.As(err, &ae) || ae.StatusCode != http.StatusBadRequest {
 		t.Fatalf("clip of empty range: %v", err)
 	}
-	t.Logf("%d segments, first %d clip bytes, %d gap(s) in the recorded span", len(recs), len(clip), len(covered))
+	t.Logf("%d segments, first %d clip bytes", len(recs), len(clip))
 }

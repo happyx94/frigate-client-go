@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,7 +68,14 @@ func TestRecordingsSummaryAndDays(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {
 		case "/api/cam/recordings/summary":
-			if r.URL.RawQuery != "timezone=America%2FNew_York" && r.URL.RawQuery != "timezone=utc" {
+			if r.URL.RawQuery == "timezone=utc" {
+				w.Write([]byte(`[{"events":0,"hours":[{"hour":"01","events":0,"duration":10},{"hour":"00","events":0,"duration":10},
+					{"hour":"03","events":1,"duration":10},{"hour":"02","events":0,"duration":10},{"hour":"01","events":0,"duration":20}],"day":"2026-11-01"},
+					{"events":0,"hours":[{"hour":"23","events":0,"duration":10}],"day":"2026-10-31"},
+					{"events":0,"hours":[{"hour":"05","events":0,"duration":10}],"day":"2026-11-02"}]`))
+				return
+			}
+			if r.URL.RawQuery != "timezone=America%2FNew_York" {
 				t.Errorf("query %q", r.URL.RawQuery)
 			}
 			w.Write([]byte(`[{"events":2,"hours":[{"hour":"13","events":2,"motion":40,"objects":3,"duration":3600},
@@ -95,8 +103,20 @@ func TestRecordingsSummaryAndDays(t *testing.T) {
 		days[0].Hours[0].Hour != "13" || days[0].Hours[0].Duration != 3600 || days[0].Hours[1].Motion != 0 {
 		t.Fatalf("%+v", days)
 	}
-	if _, err := c.RecordingsSummary(ctx, "cam", ""); err != nil {
+	// Across a DST change Frigate sends the older offset's days first and splits the day of the change.
+	dst, err := c.RecordingsSummary(ctx, "cam", "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range dst {
+		got = append(got, d.Day)
+		for _, h := range d.Hours {
+			got = append(got, h.Hour)
+		}
+	}
+	if strings.Join(got, " ") != "2026-11-02 05 2026-11-01 03 02 01 01 00 2026-10-31 23" || dst[1].Hours[2].Duration != 20 {
+		t.Fatalf("DST order %v", got)
 	}
 
 	all, err := c.RecordingDays(ctx, nil, "")
@@ -159,6 +179,23 @@ func TestRecordingGaps(t *testing.T) {
 	}
 	if raw != "after=1766899000&before=1766902600&cameras=all&scale=1" {
 		t.Errorf("sub-second scale %q", raw)
+	}
+	// Scale is capped at 2^31-1 seconds.
+	if _, err := c.RecordingGaps(ctx, nil, after, before, 1<<62); err != nil {
+		t.Fatal(err)
+	}
+	if raw != "after=1766899000&before=1766902600&cameras=all&scale=2147483647" {
+		t.Errorf("huge scale %q", raw)
+	}
+	// Bounds Frigate would walk forever are refused before sending.
+	raw = ""
+	for _, b := range [][2]time.Time{{time.Unix(-5, 0), before}, {after, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}, {time.Unix(0, 0), before}} {
+		if _, err := c.RecordingGaps(ctx, nil, b[0], b[1], 0); err == nil {
+			t.Errorf("bounds %v accepted", b)
+		}
+	}
+	if raw != "" {
+		t.Errorf("sent %q", raw)
 	}
 }
 

@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,7 +35,7 @@ type Recording struct {
 type RecordingSummaryDay struct {
 	Day    string                 `json:"day"`    // YYYY-MM-DD in the requested time zone
 	Events int                    `json:"events"` // events with a clip in the recorded hours of that day
-	Hours  []RecordingSummaryHour `json:"hours"`  // hours with recordings, newest first (a DST change can reorder)
+	Hours  []RecordingSummaryHour `json:"hours"`  // hours with recordings, newest first
 }
 
 // RecordingSummaryHour is one hour of a [RecordingSummaryDay].
@@ -96,12 +99,21 @@ func (c *Client) Recordings(ctx context.Context, camera string, after, before ti
 }
 
 // RecordingsSummary returns the hours with recordings for one camera, grouped by day, newest first.
-// timezone is an IANA name such as "Europe/Berlin"; empty means UTC.
+// timezone is an IANA name such as "Europe/Berlin"; empty means UTC. Frigate builds the list one
+// UTC offset at a time, so across a DST change it sends the older days first and splits the day of
+// the change; this sorts days and hours newest first. The hour repeated when clocks go back shows up
+// twice, the later one first.
 func (c *Client) RecordingsSummary(ctx context.Context, camera, timezone string) ([]RecordingSummaryDay, error) {
 	v := url.Values{"timezone": {recordingTimezone(timezone)}}
 	var out []RecordingSummaryDay
 	if err := c.GetJSON(ctx, "/"+url.PathEscape(camera)+"/recordings/summary", v, &out); err != nil {
 		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Day > out[j].Day })
+	for _, d := range out {
+		// Reversed first so the repeated hour lists the later one first.
+		slices.Reverse(d.Hours)
+		sort.SliceStable(d.Hours, func(i, j int) bool { return d.Hours[i].Hour > d.Hours[j].Hour })
 	}
 	return out, nil
 }
@@ -128,15 +140,24 @@ func (c *Client) RecordingDays(ctx context.Context, cameras []string, timezone s
 // when empty) recorded. Frigate checks the range in steps of scale, rounded down to whole seconds with
 // a minimum of one; zero or less uses its default of 30 seconds. Gap edges fall on those steps and are
 // cut to whole seconds, so the first gap can start just before after. A long range at a small scale is
-// slow on the server, one step per scale. Bounds default as in [Client.Recordings]. Needs Frigate 0.17
-// or newer.
+// slow on the server, one step per scale, so bounds must be after the Unix epoch and before the year 10000;
+// others are refused before sending. Scale is capped at 2^31-1 seconds. Bounds default as in
+// [Client.Recordings]. Needs Frigate 0.17 or newer.
 func (c *Client) RecordingGaps(ctx context.Context, cameras []string, after, before time.Time, scale time.Duration) ([]RecordingGap, error) {
+	for _, t := range []time.Time{after, before} {
+		if !t.IsZero() && (!t.After(time.Unix(0, 0)) || t.Year() >= 10000) {
+			return nil, fmt.Errorf("frigate: RecordingGaps bound %v is out of range", t)
+		}
+	}
 	v := recordingWindow(after, before)
 	v.Set("cameras", recordingCameras(cameras))
 	if scale > 0 {
 		s := int64(scale / time.Second)
 		if s < 1 {
 			s = 1
+		}
+		if s > math.MaxInt32 {
+			s = math.MaxInt32
 		}
 		v.Set("scale", strconv.FormatInt(s, 10))
 	}
