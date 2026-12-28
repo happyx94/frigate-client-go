@@ -46,8 +46,27 @@ for _, e := range events {
 
 Also covered: review items (`Reviews`, `MarkReviewed`), sub labels, descriptions, retain and delete, manual events
 (`CreateEvent`, `EndEvent`), recordings (`Recordings`, `RecordingsSummary`, `RecordingDays`, `RecordingGaps`,
-`RecordingClip`), snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and `/version`. For
-anything else, `GetJSON` and `Do` send an authenticated request to any API path.
+`RecordingClip`), exports (`StartExport`, `WaitForExport`, `ExportVideo`, `RenameExport`, `DeleteExport`),
+snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and `/version`. For anything else,
+`GetJSON` and `Do` send an authenticated request to any API path.
+
+### Exports
+
+```go
+id, err := c.StartExport(ctx, "front_door", start, end, &frigate.ExportOptions{Name: "Package drop"})
+if err != nil {
+	log.Fatal(err)
+}
+wctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+defer cancel()
+e, err := c.WaitForExport(wctx, id, time.Second)
+if err != nil {
+	log.Fatal(err)
+}
+video, err := c.ExportVideo(ctx, *e) // or link to c.ExportVideoURL(*e)
+```
+
+Exports run in the background on the server and stay until deleted. Renaming and deleting need an admin.
 
 ## Auth
 
@@ -141,6 +160,9 @@ Handled topics: `events`, `reviews`, `tracked_object_update`, `triggers` and `av
 - `RecordingClip` copies the stream without re-encoding, so it starts at the keyframe at or before `start` and can
   run a little long. Frigate starts streaming before the clip is done, so a failure part way through gives a short
   file, not an error. A range with nothing recorded is a 400 `*APIError`.
+- Frigate 0.18 changed the export endpoints: timelapses moved to a custom export endpoint, deletes became a bulk
+  call, and queued exports got a jobs API. The export calls handle both, back to 0.15. On servers before 0.18 a
+  failed export just disappears, so `WaitForExport` runs until its context ends.
 - Review marks are per user. Frigate queues its database writes, so a mark can take a few seconds to show up in
   `Reviews`.
 - Event boxes from the REST API are relative (0 to 1) `[x, y, w, h]`. Boxes in MQTT messages are pixels

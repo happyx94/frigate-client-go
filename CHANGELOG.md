@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Exports: `StartExport` exports a camera's footage between two times, optionally from the preview footage or as a
+  25x timelapse. `WaitForExport` polls until the file is ready, `Exports` and `Export` read them, `ExportVideo`
+  streams the MP4 (not capped) and `ExportVideoURL` links to it. `RenameExport` and `DeleteExport` need an admin.
+  `ExportJob` reads a queued export's progress on Frigate 0.18.
+- Works with the 0.18 endpoints and the older ones: timelapse falls back to the old playback option, delete falls
+  back to the old per-export DELETE, and rename checks the version for 0.15's form.
+- The real-Frigate CI makes an export and a timelapse, downloads one, renames it and deletes both.
+
 ## 0.3.1
 
 - `RecordingsSummary` sorts days and hours newest first. Frigate builds the summary one UTC offset at a time, so

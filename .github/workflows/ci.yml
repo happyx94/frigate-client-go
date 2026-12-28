@@ -46,6 +46,7 @@ jobs:
     env:
       FRIGATE_AUTH_URL: https://127.0.0.1:8971
       FRIGATE_USER: citest
+      FRIGATE_INTERNAL_URL: http://127.0.0.1:5000
       FRIGATE_REQUIRED: "1"
     steps:
       - uses: actions/checkout@v7

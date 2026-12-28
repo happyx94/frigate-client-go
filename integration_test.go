@@ -240,3 +240,108 @@ func TestLiveRecordings(t *testing.T) {
 	}
 	t.Logf("%d segments, first %d clip bytes", len(recs), len(clip))
 }
+
+func TestLiveExports(t *testing.T) {
+	env := liveEnv(t, "FRIGATE_AUTH_URL", "FRIGATE_USER", "FRIGATE_PASSWORD", "FRIGATE_PROXY_SECRET", "FRIGATE_INTERNAL_URL")
+	url, user, password, secret, internal := env[0], env[1], env[2], env[3], env[4]
+	ctx := context.Background()
+	c, err := New(url, WithHTTPClient(insecureClient()), WithLogin(user, password), WithProxyAuth(ProxyAuth{Secret: secret}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The unauthenticated internal port acts as admin, which renaming and deleting need.
+	admin, err := New(internal)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var recs []Recording
+	for i := 0; i < 90; i++ {
+		recs, err = c.Recordings(ctx, "test_cam", time.Time{}, time.Time{})
+		if err == nil && len(recs) >= 2 {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if err != nil || len(recs) < 2 {
+		t.Fatalf("recordings: %d, %v", len(recs), err)
+	}
+	start, end := recs[0].StartTime.Time(), recs[1].EndTime.Time()
+
+	wait := func(id string) *Export {
+		t.Helper()
+		wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		e, err := c.WaitForExport(wctx, id, 500*time.Millisecond)
+		if err != nil {
+			t.Fatalf("wait %s: %v", id, err)
+		}
+		return e
+	}
+
+	// A viewer can export a camera it can see.
+	id, err := c.StartExport(ctx, "test_cam", start, end, &ExportOptions{Name: "ci export"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.DeleteExport(context.Background(), id) })
+	e := wait(id)
+	if e.ID != id || e.Camera != "test_cam" || e.Name != "ci export" || e.InProgress || e.VideoPath == "" {
+		t.Fatalf("export: %+v", e)
+	}
+	list, err := c.Exports(ctx)
+	found := false
+	for _, x := range list {
+		found = found || x.ID == id
+	}
+	if err != nil || !found {
+		t.Fatalf("not listed: %+v, %v", list, err)
+	}
+
+	// The file is served next to the API, behind the same auth.
+	rc, err := c.ExportVideo(ctx, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := io.ReadAll(io.LimitReader(rc, 64<<10))
+	rc.Close()
+	if err != nil || len(head) < 1024 || string(head[4:8]) != "ftyp" {
+		t.Fatalf("video: %d bytes, %v", len(head), err)
+	}
+
+	// Renaming needs an admin.
+	var ae *APIError
+	if err := c.RenameExport(ctx, id, "renamed"); !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer rename: %v", err)
+	}
+	if err := admin.RenameExport(ctx, id, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := c.Export(ctx, id); err != nil || e.Name != "renamed" {
+		t.Fatalf("after rename: %+v, %v", e, err)
+	}
+
+	// A timelapse goes through the custom endpoint on 0.18.
+	tl, err := admin.StartExport(ctx, "test_cam", start, end, &ExportOptions{Name: "ci timelapse", Timelapse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.DeleteExport(context.Background(), tl) })
+	if e := wait(tl); e.Name != "ci timelapse" || e.InProgress {
+		t.Fatalf("timelapse: %+v", e)
+	}
+
+	// Nothing recorded in 1970.
+	if _, err := c.StartExport(ctx, "test_cam", time.Unix(1000, 0), time.Unix(1030, 0), nil); !errors.As(err, &ae) || ae.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty range: %v", err)
+	}
+
+	for _, x := range []string{id, tl} {
+		if err := admin.DeleteExport(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Export(ctx, x); !IsNotFound(err) {
+			t.Fatalf("after delete %s: %v", x, err)
+		}
+	}
+}

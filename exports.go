@@ -1,0 +1,264 @@
+package frigate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Export is a saved export: an MP4 that Frigate cut from a camera's recordings and keeps until it is
+// deleted.
+type Export struct {
+	ID         string    `json:"id"`
+	Camera     string    `json:"camera"`
+	Name       string    `json:"name"`
+	Date       Timestamp `json:"date"`       // start of the exported range
+	VideoPath  string    `json:"video_path"` // path on the Frigate host; see [Client.ExportVideoURL]
+	ThumbPath  string    `json:"thumb_path"`
+	InProgress bool      `json:"in_progress"`
+}
+
+// ExportOptions are optional settings for [Client.StartExport].
+type ExportOptions struct {
+	// Name is the friendly name shown in Frigate's UI. Frigate picks one when it is empty.
+	Name string
+	// Preview exports the low resolution preview footage instead of the recordings.
+	Preview bool
+	// Timelapse speeds the export up 25 times. On Frigate 0.18 it uses the custom export endpoint with
+	// Frigate's default timelapse settings; older servers get the timelapse_25x playback option.
+	Timelapse bool
+}
+
+// ExportJob is the state of a queued or recent export, from [Client.ExportJob]. Frigate 0.18 added
+// export jobs and keeps finished ones for a short while only.
+type ExportJob struct {
+	ID              string    `json:"id"`
+	Status          string    `json:"status"` // queued, running, success, failed or cancelled
+	Camera          string    `json:"camera"`
+	Name            string    `json:"name"`
+	StartTime       Timestamp `json:"start_time"` // when it started running
+	EndTime         Timestamp `json:"end_time"`
+	ErrorMessage    string    `json:"error_message"`
+	CurrentStep     string    `json:"current_step"`
+	ProgressPercent float64   `json:"progress_percent"`
+}
+
+// ExportFailedError is returned by [Client.WaitForExport] when Frigate reports the export job as failed
+// or cancelled.
+type ExportFailedError struct {
+	ID      string
+	Status  string
+	Message string
+}
+
+func (e *ExportFailedError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("frigate: export %s %s", e.ID, e.Status)
+	}
+	return fmt.Sprintf("frigate: export %s %s: %s", e.ID, e.Status, e.Message)
+}
+
+// Exports lists all exports on cameras the user can see, newest first.
+func (c *Client) Exports(ctx context.Context) ([]Export, error) {
+	var out []Export
+	if err := c.GetJSON(ctx, "/exports", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Export returns one export. A missing one is an [*APIError] for which [IsNotFound] is true.
+func (c *Client) Export(ctx context.Context, id string) (*Export, error) {
+	var out Export
+	if err := c.GetJSON(ctx, "/exports/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExportJob returns the job behind an export that was started recently. Needs Frigate 0.18 or newer;
+// older servers answer 404.
+func (c *Client) ExportJob(ctx context.Context, id string) (*ExportJob, error) {
+	var out ExportJob
+	if err := c.GetJSON(ctx, "/jobs/export/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func checkExportBound(t time.Time) error {
+	if t.IsZero() || !t.After(time.Unix(0, 0)) || t.Year() >= 10000 {
+		return fmt.Errorf("frigate: StartExport bound %v is out of range", t)
+	}
+	return nil
+}
+
+// StartExport asks Frigate to export a camera's footage between start and end and returns the new
+// export's ID. Frigate works in whole seconds and does the work in the background; use
+// [Client.WaitForExport] to wait for the file. It answers 400 when nothing was recorded in the range.
+// Both bounds must be set, after the Unix epoch and before the year 10000, with end after start.
+func (c *Client) StartExport(ctx context.Context, camera string, start, end time.Time, opt *ExportOptions) (string, error) {
+	if err := checkExportBound(start); err != nil {
+		return "", err
+	}
+	if err := checkExportBound(end); err != nil {
+		return "", err
+	}
+	if !end.After(start) {
+		return "", errors.New("frigate: StartExport needs an end after start")
+	}
+	if opt == nil {
+		opt = &ExportOptions{}
+	}
+	body := map[string]string{"source": "recordings"}
+	if opt.Preview {
+		body["source"] = "preview"
+	}
+	if opt.Name != "" {
+		body["name"] = opt.Name
+	}
+	tail := "/" + url.PathEscape(camera) + "/start/" + TimestampOf(start).String() + "/end/" + TimestampOf(end).String()
+	if opt.Timelapse {
+		id, err := c.startExport(ctx, "/export/custom"+tail, body)
+		var ae *APIError
+		// Before 0.18 there is no custom endpoint and the route itself is missing.
+		if !errors.As(err, &ae) || ae.StatusCode != http.StatusNotFound || ae.Message != "Not Found" {
+			return id, err
+		}
+		body["playback"] = "timelapse_25x"
+	}
+	return c.startExport(ctx, "/export"+tail, body)
+}
+
+func (c *Client) startExport(ctx context.Context, p string, body map[string]string) (string, error) {
+	var r struct {
+		Success  bool   `json:"success"`
+		Message  string `json:"message"`
+		ExportID string `json:"export_id"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, p, nil, body, &r); err != nil {
+		return "", err
+	}
+	if !r.Success || r.ExportID == "" {
+		return "", fmt.Errorf("frigate: POST %s: %s", p, r.Message)
+	}
+	return r.ExportID, nil
+}
+
+// WaitForExport polls until the export is done and returns it. interval defaults to one second when
+// zero or less. It gives up when ctx ends, so use [context.WithTimeout] for a time limit. On Frigate
+// 0.18 a failed or cancelled job comes back as an [*ExportFailedError]; older servers drop a failed
+// export, so the wait runs until ctx ends.
+func (c *Client) WaitForExport(ctx context.Context, id string, interval time.Duration) (*Export, error) {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	t := time.NewTimer(0)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+		e, err := c.Export(ctx, id)
+		switch {
+		case err == nil && !e.InProgress:
+			return e, nil
+		case err == nil:
+		case IsNotFound(err):
+			// A queued export has no row yet. Frigate 0.18 can say whether the job is still coming.
+			job, jerr := c.ExportJob(ctx, id)
+			switch {
+			case jerr == nil && (job.Status == "failed" || job.Status == "cancelled"):
+				return nil, &ExportFailedError{ID: id, Status: job.Status, Message: job.ErrorMessage}
+			case jerr == nil && job.Status == "success":
+				return nil, err // finished, then deleted
+			case jerr != nil && !IsNotFound(jerr):
+				return nil, jerr
+			}
+		default:
+			return nil, err
+		}
+		t.Reset(interval)
+	}
+}
+
+// RenameExport changes an export's friendly name. It needs an admin. Frigate 0.15 and older take the
+// name in the path, which this handles by checking the server version first.
+func (c *Client) RenameExport(ctx context.Context, id, name string) error {
+	if name == "" {
+		return errors.New("frigate: RenameExport needs a name")
+	}
+	p := "/export/" + url.PathEscape(id)
+	if v, err := c.Version(ctx); err == nil && versionBefore(v, 0, 16) {
+		return c.action(ctx, http.MethodPatch, p+"/"+url.PathEscape(name), nil)
+	}
+	return c.action(ctx, http.MethodPatch, p+"/rename", map[string]string{"name": name})
+}
+
+// versionBefore reports whether a version such as "0.15.2-abc" is older than major.minor. It is false
+// when v doesn't parse.
+func versionBefore(v string, major, minor int) bool {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	ma, err1 := strconv.Atoi(parts[0])
+	mi, err2 := strconv.Atoi(strings.TrimLeft(parts[1], "v"))
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return ma < major || (ma == major && mi < minor)
+}
+
+// DeleteExport deletes an export and its file. It needs an admin, and Frigate refuses while the export
+// is still being written.
+func (c *Client) DeleteExport(ctx context.Context, id string) error {
+	err := c.action(ctx, http.MethodPost, "/exports/delete", map[string][]string{"ids": {id}})
+	var ae *APIError
+	// Before 0.18 each export had its own DELETE.
+	if errors.As(err, &ae) && ae.StatusCode == http.StatusMethodNotAllowed {
+		return c.action(ctx, http.MethodDelete, "/export/"+url.PathEscape(id), nil)
+	}
+	return err
+}
+
+func exportFilePath(e Export) (string, error) {
+	base := path.Base(e.VideoPath)
+	if e.VideoPath == "" || base == "/" || base == "." {
+		return "", errors.New("frigate: export has no video path")
+	}
+	return "/exports/" + base, nil
+}
+
+// ExportVideoURL returns the URL of an export's MP4. Frigate serves exports next to the API, behind the
+// same auth. It is empty when the export has no video path.
+func (c *Client) ExportVideoURL(e Export) string {
+	p, err := exportFilePath(e)
+	if err != nil {
+		return ""
+	}
+	return c.rootURL(p)
+}
+
+// ExportVideo streams an export's MP4. The caller must close it. It is not capped by
+// [WithMaxResponseSize]. Wait until the export is done first, or the file may be cut short.
+func (c *Client) ExportVideo(ctx context.Context, e Export) (io.ReadCloser, error) {
+	p, err := exportFilePath(e)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.doURL(ctx, http.MethodGet, c.rootURL(p), nil)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}

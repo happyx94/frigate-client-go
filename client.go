@@ -166,6 +166,14 @@ func (c *Client) URL(path string, query url.Values) string {
 	return u.String()
 }
 
+// rootURL is like URL but for a path outside /api, such as "/exports/<file>".
+func (c *Client) rootURL(path string) string {
+	u := *c.base
+	u.Path = strings.TrimSuffix(u.Path, "/api") + path
+	u.RawPath = ""
+	return u.String()
+}
+
 // APIError is returned for any non-2xx response.
 type APIError struct {
 	StatusCode int
@@ -260,7 +268,7 @@ func (c *Client) Login(ctx context.Context, user, password string) (string, erro
 		return "", errors.New("frigate: an Authorization header is set, so a bearer token has nowhere to go; use TokenCookie")
 	}
 	body, _ := json.Marshal(map[string]string{"user": user, "password": password})
-	req, err := c.newRequest(ctx, http.MethodPost, "/login", nil, body, "")
+	req, err := c.newRequest(ctx, http.MethodPost, c.URL("/login", nil), body, "")
 	if err != nil {
 		return "", err
 	}
@@ -297,12 +305,12 @@ func (c *Client) Login(ctx context.Context, user, password string) (string, erro
 	return token, nil
 }
 
-func (c *Client) newRequest(ctx context.Context, method, path string, query url.Values, body []byte, token string) (*http.Request, error) {
+func (c *Client) newRequest(ctx context.Context, method, rawURL string, body []byte, token string) (*http.Request, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.URL(path, query), rd)
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
 		return nil, err
 	}
@@ -328,9 +336,14 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			return nil, fmt.Errorf("frigate: encode request: %w", err)
 		}
 	}
+	return c.doURL(ctx, method, c.URL(path, query), raw)
+}
+
+// doURL is Do for an absolute URL, which may be outside /api.
+func (c *Client) doURL(ctx context.Context, method, rawURL string, raw []byte) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		sent := c.Token()
-		req, err := c.newRequest(ctx, method, path, query, raw, sent)
+		req, err := c.newRequest(ctx, method, rawURL, raw, sent)
 		if err != nil {
 			return nil, err
 		}
