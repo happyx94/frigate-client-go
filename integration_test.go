@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"testing"
@@ -136,4 +137,102 @@ func TestLiveResponseCap(t *testing.T) {
 		t.Fatalf("config with 1 KiB cap: %v", err)
 	}
 	t.Logf("latest frame %d bytes; 1 KiB cap: %v", len(frame), tl)
+}
+
+func TestLiveRecordings(t *testing.T) {
+	env := liveEnv(t, "FRIGATE_AUTH_URL", "FRIGATE_USER", "FRIGATE_PASSWORD", "FRIGATE_PROXY_SECRET")
+	url, user, password, secret := env[0], env[1], env[2], env[3]
+	ctx := context.Background()
+	c, err := New(url, WithHTTPClient(insecureClient()), WithLogin(user, password), WithProxyAuth(ProxyAuth{Secret: secret}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The test camera records 10 second segments; wait for a few to land.
+	var recs []Recording
+	for i := 0; i < 90; i++ {
+		recs, err = c.Recordings(ctx, "test_cam", time.Time{}, time.Time{})
+		if err == nil && len(recs) >= 2 {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if err != nil || len(recs) < 2 {
+		t.Fatalf("recordings: %d, %v", len(recs), err)
+	}
+	for i, r := range recs {
+		if r.ID == "" || r.StartTime.IsZero() || r.EndTime <= r.StartTime || r.Duration <= 0 {
+			t.Fatalf("recording %d: %+v", i, r)
+		}
+		if i > 0 && r.StartTime < recs[i-1].StartTime {
+			t.Fatalf("not oldest first: %+v", recs)
+		}
+	}
+	first, last := recs[0], recs[len(recs)-1]
+
+	// Nothing was recorded in 1970.
+	none, err := c.Recordings(ctx, "test_cam", time.Unix(1000, 0), time.Unix(4600, 0))
+	if err != nil || len(none) != 0 {
+		t.Fatalf("old window: %d, %v", len(none), err)
+	}
+
+	// A new segment can land just after midnight UTC, so the newest day may be the next one.
+	day := last.StartTime.Time().UTC()
+	isToday := func(d string) bool {
+		return d == day.Format("2006-01-02") || d == day.Add(24*time.Hour).Format("2006-01-02")
+	}
+	days, err := c.RecordingsSummary(ctx, "test_cam", "")
+	if err != nil || len(days) == 0 || !isToday(days[0].Day) || len(days[0].Hours) == 0 || days[0].Hours[0].Duration <= 0 {
+		t.Fatalf("summary: %+v, %v", days, err)
+	}
+	if want := last.StartTime.Time().UTC().Format("15"); days[0].Hours[0].Hour != want {
+		// The newest hour can lag by one right on an hour boundary.
+		t.Logf("summary newest hour %s, last segment hour %s", days[0].Hours[0].Hour, want)
+	}
+	all, err := c.RecordingDays(ctx, nil, "")
+	if err != nil || len(all) == 0 || !isToday(all[len(all)-1]) {
+		t.Fatalf("days: %v, %v", all, err)
+	}
+	cam, err := c.RecordingDays(ctx, []string{"test_cam"}, "UTC")
+	if err != nil || len(cam) == 0 || !isToday(cam[len(cam)-1]) {
+		t.Fatalf("days for test_cam: %v, %v", cam, err)
+	}
+	if other, err := c.RecordingDays(ctx, []string{"no_such_cam"}, ""); err != nil || len(other) != 0 {
+		t.Fatalf("days for unknown camera: %v, %v", other, err)
+	}
+
+	// The 1970 hour is one gap; the span of the segments themselves is mostly covered.
+	gaps, err := c.RecordingGaps(ctx, []string{"test_cam"}, time.Unix(1000, 0), time.Unix(4600, 0), 0)
+	if err != nil || len(gaps) != 1 || gaps[0].StartTime != 1000 || gaps[0].EndTime != 4600 {
+		t.Fatalf("gaps in 1970: %+v, %v", gaps, err)
+	}
+	covered, err := c.RecordingGaps(ctx, nil, first.StartTime.Time(), last.EndTime.Time(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing Timestamp
+	for _, g := range covered {
+		missing += g.EndTime - g.StartTime
+	}
+	if span := last.EndTime - first.StartTime; missing > span/2 {
+		t.Fatalf("gaps cover %vs of a %vs recorded span: %+v", missing, span, covered)
+	}
+
+	// A clip of the last two segments is a fragmented MP4.
+	rc, err := c.RecordingClip(ctx, "test_cam", recs[len(recs)-2].StartTime.Time(), last.EndTime.Time())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clip, err := io.ReadAll(io.LimitReader(rc, 64<<10))
+	rc.Close()
+	if err != nil || len(clip) < 1024 || string(clip[4:8]) != "ftyp" {
+		t.Fatalf("clip: %d bytes, %v", len(clip), err)
+	}
+	// Nothing recorded gives a 400.
+	_, err = c.RecordingClip(ctx, "test_cam", time.Unix(1000, 0), time.Unix(1010, 0))
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusBadRequest {
+		t.Fatalf("clip of empty range: %v", err)
+	}
+	t.Logf("%d segments, first %d clip bytes, %d gap(s) in the recorded span", len(recs), len(clip), len(covered))
 }

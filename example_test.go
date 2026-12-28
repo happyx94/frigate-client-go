@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"time"
@@ -70,4 +71,29 @@ func ExampleDecodeMQTT() {
 	// Output:
 	// alert on driveway: [car]
 	// plate 7XYZ123 on driveway
+}
+
+// Save the last ten minutes of a camera as an MP4.
+func ExampleClient_RecordingClip() {
+	c, err := frigate.New("http://frigate.local:5000")
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	end := time.Now()
+	clip, err := c.RecordingClip(ctx, "front_door", end.Add(-10*time.Minute), end)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer clip.Close()
+	f, err := os.Create("front_door.mp4")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := io.Copy(f, clip); err != nil {
+		log.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		log.Fatal(err)
+	}
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- Recordings: `Recordings` lists a camera's segments in a time range, `RecordingsSummary` gives recorded hours per
+  day, `RecordingDays` the days with recordings on some or all cameras, and `RecordingGaps` the time ranges with
+  nothing recorded (Frigate 0.17+). `RecordingClip` streams an MP4 of any time range and `RecordingClipURL` links to
+  it. This matches the Rust client, plus gaps.
+- Both time bounds are always sent, since Frigate fixes its own defaults when the server starts and would miss
+  anything recorded after that.
+- The real-Frigate CI checks segments, the summary, days, gaps and a clip against a recording camera.
+- `RecordingClip` refuses a missing start or end, or an end that isn't after the start.
+
 ## 0.2.1
 
 - `WithMaxResponseSize` caps how much a call reads into memory: JSON answers, snapshots, thumbnails and the latest

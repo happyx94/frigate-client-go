@@ -45,8 +45,9 @@ for _, e := range events {
 ```
 
 Also covered: review items (`Reviews`, `MarkReviewed`), sub labels, descriptions, retain and delete, manual events
-(`CreateEvent`, `EndEvent`), snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and
-`/version`. For anything else, `GetJSON` and `Do` send an authenticated request to any API path.
+(`CreateEvent`, `EndEvent`), recordings (`Recordings`, `RecordingsSummary`, `RecordingDays`, `RecordingGaps`,
+`RecordingClip`), snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and `/version`. For
+anything else, `GetJSON` and `Do` send an authenticated request to any API path.
 
 ## Auth
 
@@ -137,6 +138,9 @@ Handled topics: `events`, `reviews`, `tracked_object_update`, `triggers` and `av
   `Data.SubLabelScore` and `Data.RecognizedLicensePlateScore`.
 - Calls that read a whole body (JSON, snapshots, thumbnails, the latest frame) stop at 64 MiB by default and return
   a `*TooLargeError`. Change it with `WithMaxResponseSize`; clips and `Do` stream and are not capped.
+- `RecordingClip` copies the stream without re-encoding, so it starts at the keyframe at or before `start` and can
+  run a little long. Frigate starts streaming before the clip is done, so a failure part way through gives a short
+  file, not an error. A range with nothing recorded is a 400 `*APIError`.
 - Review marks are per user. Frigate queues its database writes, so a mark can take a few seconds to show up in
   `Reviews`.
 - Event boxes from the REST API are relative (0 to 1) `[x, y, w, h]`. Boxes in MQTT messages are pixels
