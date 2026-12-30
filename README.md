@@ -79,6 +79,8 @@ items, for all users. The tracked objects inside stay, but their clips stop play
 recordings. Snapshots stay. A review item that is still in progress (no end time yet) is deleted without its
 recordings, and Frigate writes it back on its next update.
 
+The plate calls need Frigate 0.16. On older servers they return an error wrapping `errors.ErrUnsupported`.
+
 ### Exports
 
 ```go

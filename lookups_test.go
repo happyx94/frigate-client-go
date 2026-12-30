@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -281,5 +282,76 @@ func TestPlateAndDeleteReviews(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestPlatesOnOldServer(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/recognized_license_plates":
+			// Frigate 0.15 routes this to the camera stream.
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"success":false,"message":"Camera not found"}`))
+		case strings.HasSuffix(r.URL.Path, "/recognized_license_plate"):
+			http.Error(w, `{"detail":"Not Found"}`, http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"success":false,"message":"Camera not found"}`))
+		}
+	})
+	ctx := context.Background()
+	if _, err := c.RecognizedLicensePlates(ctx, false); !errors.Is(err, errors.ErrUnsupported) || IsNotFound(err) || !strings.Contains(err.Error(), "0.16") {
+		t.Fatalf("plates on 0.15: %v", err)
+	}
+	if err := c.SetRecognizedLicensePlate(ctx, "e1", "ABC", 0); !errors.Is(err, errors.ErrUnsupported) || IsNotFound(err) {
+		t.Fatalf("plate edit on 0.15: %v", err)
+	}
+	// Only the plate list reads "Camera not found" as a missing route.
+	if _, err := c.SubLabels(ctx, false); errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("sub labels: %v", err)
+	}
+}
+
+func TestPlatesPlainNotFound(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"detail":"Not Found"}`, http.StatusNotFound)
+	})
+	if _, err := c.RecognizedLicensePlates(context.Background(), true); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("bare 404: %v", err)
+	}
+}
+
+func TestPlateChecks(t *testing.T) {
+	calls := 0
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Write([]byte(`{"success":true,"message":"ok"}`))
+	})
+	ctx := context.Background()
+	if err := c.SetRecognizedLicensePlate(ctx, "e1", strings.Repeat("A", 101), 0); err == nil {
+		t.Fatal("101 characters: want error")
+	}
+	// 100 code points is fine even when it is more bytes.
+	if err := c.SetRecognizedLicensePlate(ctx, "e1", strings.Repeat("é", 100), 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []float64{-0.1, 1.5, math.NaN(), math.Inf(1)} {
+		if err := c.SetRecognizedLicensePlate(ctx, "e1", "ABC", s); err == nil {
+			t.Fatalf("score %v: want error", s)
+		}
+	}
+	// A score is ignored when clearing.
+	if err := c.SetRecognizedLicensePlate(ctx, "e1", "", 7); err != nil {
+		t.Fatal(err)
+	}
+	// Boundaries that are fine: exactly 100 ASCII characters, score 1, and -0 (left out).
+	if err := c.SetRecognizedLicensePlate(ctx, "e1", strings.Repeat("A", 100), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetRecognizedLicensePlate(ctx, "e1", "ABC", math.Copysign(0, -1)); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 4 {
+		t.Fatalf("sent %d requests, want 4", calls)
 	}
 }

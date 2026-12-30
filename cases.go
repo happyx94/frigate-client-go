@@ -92,10 +92,14 @@ func (c *Client) FindExports(ctx context.Context, q ExportsQuery) ([]Export, err
 // unsupported says what needs Frigate 0.18. It wraps errors.ErrUnsupported only, so an older server's
 // 404 for a missing route doesn't also read as [IsNotFound].
 func unsupported(feature string, err error) error {
+	return unsupportedSince(feature, "0.18", err)
+}
+
+func unsupportedSince(feature, version string, err error) error {
 	if err == nil {
-		return fmt.Errorf("frigate: %s need Frigate 0.18 or newer: %w", feature, errors.ErrUnsupported)
+		return fmt.Errorf("frigate: %s need Frigate %s or newer: %w", feature, version, errors.ErrUnsupported)
 	}
-	return fmt.Errorf("frigate: %s need Frigate 0.18 or newer: %w (server said: %v)", feature, errors.ErrUnsupported, err)
+	return fmt.Errorf("frigate: %s need Frigate %s or newer: %w (server said: %v)", feature, version, errors.ErrUnsupported, err)
 }
 
 // uniqueIDs drops repeats, keeping the first of each. Frigate's bulk calls compare the number of

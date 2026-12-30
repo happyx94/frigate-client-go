@@ -3,11 +3,15 @@ package frigate
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Event is a tracked object as stored by Frigate and returned by /api/events.
@@ -184,15 +188,28 @@ func (c *Client) SetSubLabel(ctx context.Context, id, subLabel string, score flo
 }
 
 // SetRecognizedLicensePlate sets the recognized license plate of a tracked object, like SetSubLabel
-// does for names. Pass a score from 0 to 1, or 0 to leave it out. An empty plate clears the plate and
-// its score. Needs the admin role. Frigate applies it in the background, so [Client.Event] can show
-// the old plate for a moment.
+// does for names. Pass a score above 0 and up to 1, or 0 to leave it out. An empty plate clears the
+// plate and its score. A plate over 100 characters or an out-of-range score returns an error before
+// sending. Needs the admin role. Frigate applies it in
+// the background, so [Client.Event] can show the old plate for a moment. On servers older than
+// Frigate 0.16 it returns an error wrapping [errors.ErrUnsupported].
 func (c *Client) SetRecognizedLicensePlate(ctx context.Context, id, plate string, score float64) error {
+	// Frigate counts characters as Python does, one per code point.
+	if utf8.RuneCountInString(plate) > 100 {
+		return errors.New("frigate: license plate is longer than 100 characters")
+	}
 	body := map[string]any{"recognizedLicensePlate": plate}
-	if plate != "" && score > 0 {
+	if plate != "" && score != 0 {
+		if math.IsNaN(score) || score < 0 || score > 1 {
+			return fmt.Errorf("frigate: license plate score must be above 0 and at most 1, got %v", score)
+		}
 		body["recognizedLicensePlateScore"] = score
 	}
-	return c.action(ctx, http.MethodPost, "/events/"+url.PathEscape(id)+"/recognized_license_plate", body)
+	err := c.action(ctx, http.MethodPost, "/events/"+url.PathEscape(id)+"/recognized_license_plate", body)
+	if missingRoute(err) || methodNotAllowed(err) {
+		return unsupportedSince("recognized license plates", "0.16", err)
+	}
+	return err
 }
 
 // SetDescription replaces the description of a tracked object.

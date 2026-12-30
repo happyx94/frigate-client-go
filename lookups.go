@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 )
@@ -26,9 +28,23 @@ func (c *Client) SubLabels(ctx context.Context, splitJoined bool) ([]string, err
 }
 
 // RecognizedLicensePlates lists the recognized license plates in use, sorted. splitJoined works as in
-// [Client.SubLabels].
+// [Client.SubLabels]. On servers older than Frigate 0.16 it returns an error wrapping
+// [errors.ErrUnsupported].
 func (c *Client) RecognizedLicensePlates(ctx context.Context, splitJoined bool) ([]string, error) {
-	return c.stringList(ctx, "/recognized_license_plates", splitQuery(splitJoined))
+	l, err := c.stringList(ctx, "/recognized_license_plates", splitQuery(splitJoined))
+	if err != nil {
+		// Before 0.16 this path lands on the camera stream route, which answers 404 "Camera not found".
+		if missingRoute(err) || cameraNotFound(err) {
+			return nil, unsupportedSince("recognized license plates", "0.16", err)
+		}
+		return nil, err
+	}
+	return l, nil
+}
+
+func cameraNotFound(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.StatusCode == http.StatusNotFound && ae.Message == "Camera not found"
 }
 
 func splitQuery(split bool) url.Values {

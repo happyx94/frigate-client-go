@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.2
+
+- `RecognizedLicensePlates` returns an error wrapping `errors.ErrUnsupported` on Frigate before 0.16 instead of a
+  plain 404. That path lands on the camera stream route there, which answers "Camera not found".
+  `SetRecognizedLicensePlate` does the same on a server without the route.
+- `SetRecognizedLicensePlate` returns an error before sending for a plate over 100 characters or a score below 0,
+  above 1, NaN or Inf, instead of a 422 from Frigate. A negative score used to be dropped quietly. 0 still leaves the
+  score out.
+
 ## 0.6.1
 
 - `Timeline` skips an entry that won't decode, such as one with a bad timestamp, instead of failing the call.
