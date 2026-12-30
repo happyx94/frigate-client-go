@@ -202,6 +202,34 @@ client.Subscribe("frigate/#", 0, func(_ mqtt.Client, m mqtt.Message) {
 Handled topics: `events`, `reviews`, `tracked_object_update`, `triggers` and `available`. For Frigate's websocket at
 `/ws`, pass each frame to `DecodeWS`.
 
+## Examples
+
+Two small programs in [examples/](https://github.com/happyx94/frigate-client-go/tree/main/examples). Run them from a
+clone of this repo with `go run`, or copy one into your own module:
+
+- [alerts-to-ntfy](https://github.com/happyx94/frigate-client-go/blob/main/examples/alerts-to-ntfy/main.go) sends a
+  push notification through [ntfy](https://ntfy.sh) for each new alert, with the snapshot attached and, if you set
+  `FRIGATE_PUBLIC_URL`, a link to the alert in Frigate. It polls the REST API, so it needs no MQTT broker.
+
+  ```sh
+  FRIGATE_URL=http://frigate.local:5000 NTFY_URL=https://ntfy.sh/my-cameras \
+    go run ./examples/alerts-to-ntfy
+  ```
+
+- [save-alert-clips](https://github.com/happyx94/frigate-client-go/blob/main/examples/save-alert-clips/main.go) saves
+  the MP4 of each alert from the last day to a folder and skips the ones already there. Run it from cron to keep a
+  copy of alerts off the Frigate box. Alerts that ended less than 2 minutes ago are left for the next run, so clips
+  aren't cut short.
+
+  ```sh
+  FRIGATE_URL=http://frigate.local:5000 \
+    go run ./examples/save-alert-clips -mark-reviewed ./clips
+  ```
+
+Both are tested against a fake Frigate (and alerts-to-ntfy against a fake ntfy), so they stay in step with the
+client. The comment at the top
+of each file lists every setting.
+
 ## Notes
 
 - Frigate sends times as float Unix seconds. They decode to `frigate.Timestamp`; call `.Time()` for a `time.Time`.
