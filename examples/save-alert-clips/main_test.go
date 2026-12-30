@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +44,7 @@ type fakeFrigate struct {
 	reviews   []review
 	clip      map[string]int // id -> status; 0 is a good clip, -1 breaks off mid-stream
 	clipHits  []string
+	clipPaths []string
 	marked    [][]string
 	markCode  int
 	lastQuery string
@@ -55,8 +58,15 @@ func (f *fakeFrigate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/review":
 		f.lastQuery = r.URL.RawQuery
 		_ = json.NewEncoder(w).Encode(f.reviews)
-	case strings.HasPrefix(r.URL.Path, "/api/review/") && strings.HasSuffix(r.URL.Path, "/clip.mp4"):
-		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/review/"), "/clip.mp4")
+	case strings.HasSuffix(r.URL.Path, "/clip.mp4") && strings.Contains(r.URL.Path, "/start/"):
+		// /api/{camera}/start/{start}/end/{end}/clip.mp4: the recordings route every Frigate version has
+		f.clipPaths = append(f.clipPaths, r.URL.EscapedPath())
+		id := f.reviewFor(r.URL.Path)
+		if id == "" {
+			// a path or time format bug must fail the run, not pass as "no recording"
+			http.Error(w, "unexpected clip path", http.StatusTeapot)
+			return
+		}
 		f.clipHits = append(f.clipHits, id)
 		if f.onClip != nil {
 			f.onClip()
@@ -64,6 +74,10 @@ func (f *fakeFrigate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch code := f.clip[id]; code {
+		case -2: // Frigate 0.15 and 0.16 with nothing recorded
+		case -3: // Frigate 0.14 with nothing recorded
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"success":false,"message":"Could not create clip from recordings"}`))
 		case 0:
 			_, _ = w.Write([]byte("MP4:" + id))
 		case -1:
@@ -88,6 +102,25 @@ func (f *fakeFrigate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// reviewFor finds the alert whose camera and exact start and end are in a recordings clip path.
+func (f *fakeFrigate) reviewFor(path string) string {
+	parts := strings.Split(strings.TrimPrefix(path, "/api/"), "/")
+	if len(parts) != 6 || parts[1] != "start" || parts[3] != "end" {
+		return ""
+	}
+	s, err1 := strconv.ParseFloat(parts[2], 64)
+	e, err2 := strconv.ParseFloat(parts[4], 64)
+	if err1 != nil || err2 != nil {
+		return ""
+	}
+	for _, r := range f.reviews {
+		if r.Camera == parts[0] && r.EndTime != nil && math.Abs(r.StartTime-s) < 1e-6 && math.Abs(*r.EndTime-e) < 1e-6 {
+			return r.ID
+		}
+	}
+	return ""
 }
 
 func setup(t *testing.T) (*fakeFrigate, *frigate.Client, string) {
@@ -302,5 +335,39 @@ func TestFileNameIsSafe(t *testing.T) {
 	r := &frigate.ReviewSegment{ID: "1798618502.123-a/b:c", Camera: "front door", StartTime: ts}
 	if got, want := fileName(r), "front_door_2026-12-30T08-15-02Z_1798618502.123-a_b_c.mp4"; got != want {
 		t.Errorf("fileName = %q, want %q", got, want)
+	}
+}
+
+func TestCutsClipFromRecordingsOfEachAlertsCamera(t *testing.T) {
+	ff, c, dir := setup(t)
+	side := alert("side", "side yard", 600-0.123456, 590.25)
+	zero := alert("zero", "front_door", 500, 500)
+	ff.reviews = []review{side, zero}
+	res, err := SaveAlertClips(context.Background(), c, dir, Options{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.Saved, ",") != "side" || strings.Join(res.NoRecording, ",") != "zero" || len(res.Failed) != 0 {
+		t.Fatalf("saved %v, no recording %v, failed %v", res.Saved, res.NoRecording, res.Failed)
+	}
+	want := "/api/side%20yard/start/" + frigate.Timestamp(side.StartTime).String() + "/end/" + frigate.Timestamp(*side.EndTime).String() + "/clip.mp4"
+	if len(ff.clipPaths) != 1 || ff.clipPaths[0] != want {
+		t.Fatalf("clip requests %v, want [%s]", ff.clipPaths, want)
+	}
+}
+
+func TestOlderFrigateEmptyRangeIsNoRecording(t *testing.T) {
+	ff, c, dir := setup(t)
+	ff.reviews = []review{alert("v15", "front_door", 600, 590), alert("v14", "front_door", 500, 490), alert("broke", "front_door", 400, 390)}
+	ff.clip["v15"], ff.clip["v14"], ff.clip["broke"] = -2, -3, http.StatusInternalServerError
+	res, err := SaveAlertClips(context.Background(), c, dir, Options{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Saved) != 0 || strings.Join(res.NoRecording, ",") != "v15,v14" || len(res.Failed) != 1 || res.Failed[0].ID != "broke" {
+		t.Fatalf("saved %v, no recording %v, failed %v", res.Saved, res.NoRecording, res.Failed)
+	}
+	if got := files(t, dir); len(got) != 0 {
+		t.Fatalf("files left: %v", got)
 	}
 }

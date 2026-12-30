@@ -7,10 +7,15 @@
 //
 // Flags go before the folder. -camera can be given more than once. FRIGATE_USER and FRIGATE_PASSWORD
 // log in on the authenticated port (8971). Go won't accept the self-signed certificate Frigate makes,
-// so give Frigate a real one, or use port 5000 on a network you trust. -mark-reviewed marks each saved alert as reviewed for the user the
-// program logs in as. Alerts still going, or over for less than 2 minutes (Frigate may not have
-// written the last seconds yet), are left for the next run. Times in file names are UTC. Don't run two
+// so give Frigate a real one, or use port 5000 on a network you trust. -mark-reviewed marks each
+// saved alert as reviewed for the user the program logs in as. Alerts still going, or over for less
+// than 2 minutes (Frigate may not have written the last seconds yet), are left for the next run. Times in file names are UTC. Don't run two
 // copies on the same folder at once.
+//
+// Clips are cut from the camera's recordings for the alert's time span, so this works on Frigate 0.14
+// and later (the review clip route only arrived in 0.18). They start at the keyframe at or before the
+// alert, so they can run a second or two long. When nothing was recorded, 0.17 and later answer 400,
+// 0.14 answers 500 and 0.15 and 0.16 send an empty file; all three count as no recording.
 //
 // It exits 1 if a clip failed to download or the marks failed, and 2 for bad arguments. Alerts with no
 // recording (recording off for that camera, or already deleted) are counted but don't fail the run.
@@ -95,18 +100,22 @@ func SaveAlertClips(ctx context.Context, c *frigate.Client, dir string, opt Opti
 		if r.InProgress() || *r.EndTime > ready {
 			continue
 		}
+		if !r.EndTime.Time().After(r.StartTime.Time()) {
+			out.NoRecording = append(out.NoRecording, r.ID) // zero length, nothing to cut
+			continue
+		}
 		file := filepath.Join(dir, fileName(r))
 		if _, err := os.Stat(file); err == nil {
 			out.Skipped = append(out.Skipped, r.ID)
 			continue
 		}
-		err := download(ctx, c, r.ID, file)
+		err := download(ctx, c, r, file)
 		var ae *frigate.APIError
 		switch {
 		case err == nil:
 			out.Saved = append(out.Saved, r.ID)
-		case errors.As(err, &ae) && (ae.StatusCode == http.StatusBadRequest || ae.StatusCode == http.StatusNotFound):
-			// no recording covers the alert
+		case errors.Is(err, errEmptyClip), errors.As(err, &ae) && noRecording(ae):
+			// no recording covers the alert (recording off, or already deleted)
 			out.NoRecording = append(out.NoRecording, r.ID)
 		case ctx.Err() != nil:
 			return out, ctx.Err() // stopped, not a failure of this clip
@@ -120,10 +129,25 @@ func SaveAlertClips(ctx context.Context, c *frigate.Client, dir string, opt Opti
 	return out, nil
 }
 
+// errEmptyClip is what Frigate 0.15 and 0.16 send when nothing was recorded: a 200 with no body.
+var errEmptyClip = errors.New("empty clip")
+
+// noRecording reports whether Frigate's answer means nothing was recorded: 400 or 404, or the 500
+// that Frigate 0.14 sends.
+func noRecording(ae *frigate.APIError) bool {
+	switch ae.StatusCode {
+	case http.StatusBadRequest, http.StatusNotFound:
+		return true
+	case http.StatusInternalServerError:
+		return strings.Contains(ae.Message, "Could not create clip") || strings.Contains(string(ae.Body), "Could not create clip")
+	}
+	return false
+}
+
 // download writes the clip to file+".part" and renames it when complete, so a cut-off download never
 // sits under the final name.
-func download(ctx context.Context, c *frigate.Client, id, file string) error {
-	body, err := c.ReviewClip(ctx, id)
+func download(ctx context.Context, c *frigate.Client, r *frigate.ReviewSegment, file string) error {
+	body, err := c.RecordingClip(ctx, r.Camera, r.StartTime.Time(), r.EndTime.Time())
 	if err != nil {
 		return err
 	}
@@ -133,9 +157,12 @@ func download(ctx context.Context, c *frigate.Client, id, file string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(f, body)
+	n, err := io.Copy(f, body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && n == 0 {
+		err = errEmptyClip
 	}
 	if err == nil {
 		err = os.Rename(part, file)
