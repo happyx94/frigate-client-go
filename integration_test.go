@@ -708,21 +708,24 @@ func TestLiveLookupsTimelineAndSummary(t *testing.T) {
 		// Frigate's review timing depends on the camera's frames reaching it; don't fail on that.
 		t.Logf("no ended review item for %s within 2 minutes; successful DeleteReviews not checked", id)
 	} else {
+		if _, err := admin.Review(ctx, item.ID); err != nil {
+			t.Logf("review %s before delete: %v", item.ID, err)
+		}
 		if err := admin.DeleteReviews(ctx, item.ID); err != nil {
 			t.Fatal(err)
 		}
+		// Frigate queues its database writes, so the delete can take a moment to show.
 		until("review deleted", func() (any, bool, error) {
-			_, err := admin.Review(ctx, item.ID)
-			return err, IsNotFound(err), nil
-		})
-		list, err := admin.Reviews(ctx, ReviewsQuery{Cameras: []string{"test_cam"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range list {
-			if r.ID == item.ID {
-				t.Fatalf("review %s still listed after delete", item.ID)
+			list, err := admin.Reviews(ctx, ReviewsQuery{Cameras: []string{"test_cam"}})
+			for _, r := range list {
+				if r.ID == item.ID {
+					return r.ID, false, err
+				}
 			}
+			return len(list), true, err
+		})
+		if _, err := admin.Review(ctx, item.ID); !IsNotFound(err) {
+			t.Fatalf("review %s after delete: %v", item.ID, err)
 		}
 		t.Logf("deleted review item %s", item.ID)
 	}
