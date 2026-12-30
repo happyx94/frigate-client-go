@@ -183,6 +183,18 @@ func (c *Client) SetSubLabel(ctx context.Context, id, subLabel string, score flo
 	return c.action(ctx, http.MethodPost, "/events/"+url.PathEscape(id)+"/sub_label", body)
 }
 
+// SetRecognizedLicensePlate sets the recognized license plate of a tracked object, like SetSubLabel
+// does for names. Pass a score from 0 to 1, or 0 to leave it out. An empty plate clears the plate and
+// its score. Needs the admin role. Frigate applies it in the background, so [Client.Event] can show
+// the old plate for a moment.
+func (c *Client) SetRecognizedLicensePlate(ctx context.Context, id, plate string, score float64) error {
+	body := map[string]any{"recognizedLicensePlate": plate}
+	if plate != "" && score > 0 {
+		body["recognizedLicensePlateScore"] = score
+	}
+	return c.action(ctx, http.MethodPost, "/events/"+url.PathEscape(id)+"/recognized_license_plate", body)
+}
+
 // SetDescription replaces the description of a tracked object.
 func (c *Client) SetDescription(ctx context.Context, id, description string) error {
 	return c.action(ctx, http.MethodPost, "/events/"+url.PathEscape(id)+"/description", map[string]any{"description": description})

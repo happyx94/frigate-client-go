@@ -566,3 +566,114 @@ func TestLiveExportCases(t *testing.T) {
 		t.Fatalf("case delete kept its export: %v", err)
 	}
 }
+
+func TestLiveLookupsTimelineAndSummary(t *testing.T) {
+	env := liveEnv(t, "FRIGATE_AUTH_URL", "FRIGATE_USER", "FRIGATE_PASSWORD", "FRIGATE_PROXY_SECRET", "FRIGATE_INTERNAL_URL")
+	url, user, password, secret, internal := env[0], env[1], env[2], env[3], env[4]
+	ctx := context.Background()
+	c, err := New(url, WithHTTPClient(insecureClient()), WithLogin(user, password), WithProxyAuth(ProxyAuth{Secret: secret}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := New(internal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(list []string, s string) bool {
+		for _, v := range list {
+			if v == s {
+				return true
+			}
+		}
+		return false
+	}
+	// until retries f for up to 30 seconds while it returns false or an error.
+	until := func(what string, f func() (bool, error)) {
+		t.Helper()
+		var ok bool
+		var err error
+		for i := 0; i < 60; i++ {
+			if ok, err = f(); ok && err == nil {
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		t.Fatalf("%s: %v", what, err)
+	}
+
+	id, err := admin.CreateEvent(ctx, "test_cam", "package", &CreateEventOptions{SubLabel: "Carol, Dave", Duration: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = admin.EndEvent(context.Background(), id, time.Time{})
+		_ = admin.DeleteEvent(context.Background(), id)
+	})
+
+	until("labels", func() (bool, error) { l, err := c.Labels(ctx, ""); return has(l, "package"), err })
+	if l, err := c.Labels(ctx, "test_cam"); err != nil || !has(l, "package") {
+		t.Fatalf("labels on test_cam: %v %v", l, err)
+	}
+	var ae *APIError
+	if _, err := c.Labels(ctx, "no_such_cam"); !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
+		t.Fatalf("labels on unknown camera: %v", err)
+	}
+	until("sub labels", func() (bool, error) { l, err := c.SubLabels(ctx, false); return has(l, "Carol, Dave"), err })
+	if l, err := c.SubLabels(ctx, true); err != nil || !has(l, "Carol") || !has(l, "Dave") || has(l, "Carol, Dave") {
+		t.Fatalf("split sub labels: %v %v", l, err)
+	}
+	if l, err := c.RecognizedLicensePlates(ctx, true); err != nil || l == nil {
+		t.Fatalf("plates: %v %v", l, err)
+	}
+
+	var tl []TimelineEntry
+	until("timeline", func() (bool, error) {
+		var err error
+		tl, err = c.Timeline(ctx, TimelineQuery{SourceIDs: []string{id}})
+		return len(tl) > 0, err
+	})
+	e := tl[0]
+	if e.SourceID != id || e.ClassType != TimelineExternal || e.Source != "api" || e.Camera != "test_cam" || e.Timestamp.IsZero() || e.Data.Label != "package" {
+		t.Fatalf("timeline entry: %+v", e)
+	}
+	if l, err := c.Timeline(ctx, TimelineQuery{Camera: "test_cam", Limit: 5}); err != nil || len(l) == 0 || len(l) > 5 {
+		t.Fatalf("timeline with limit: %d %v", len(l), err)
+	}
+
+	// Plates need an admin.
+	if err := c.SetRecognizedLicensePlate(ctx, id, "ABC123", 0.9); !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer plate: %v", err)
+	}
+	if err := admin.SetRecognizedLicensePlate(ctx, id, "ABC123", 0.9); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.SetRecognizedLicensePlate(ctx, id, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.SetRecognizedLicensePlate(ctx, "no_such_event", "ABC123", 0); !IsNotFound(err) {
+		t.Fatalf("plate on unknown event: %v", err)
+	}
+
+	s, err := c.ReviewSummary(ctx, ReviewSummaryQuery{Cameras: []string{"test_cam"}})
+	if err != nil || s.Days == nil {
+		t.Fatalf("summary: %+v %v", s, err)
+	}
+	for _, d := range s.Days {
+		if len(d.Day) != 10 {
+			t.Fatalf("summary day %q", d.Day)
+		}
+	}
+	none, err := c.ReviewSummary(ctx, ReviewSummaryQuery{Cameras: []string{"no_such_cam"}})
+	if err != nil || len(none.Days) != 0 || none.Last24Hours != (ReviewCounts{}) {
+		t.Fatalf("summary for unknown camera: %+v %v", none, err)
+	}
+
+	// Deleting reviews needs an admin. An unknown ID deletes nothing, so no recordings go.
+	if err := c.DeleteReviews(ctx, "no_such_review"); !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer delete reviews: %v", err)
+	}
+	if err := admin.DeleteReviews(ctx, "no_such_review"); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d timeline entries for %s, %d summary days", len(tl), id, len(s.Days))
+}

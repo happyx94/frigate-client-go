@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -113,4 +115,106 @@ func (c *Client) markReviewed(ctx context.Context, ids []string, reviewed bool) 
 		return errors.New("frigate: no review IDs given")
 	}
 	return c.action(ctx, http.MethodPost, "/reviews/viewed", map[string]any{"ids": ids, "reviewed": reviewed})
+}
+
+// DeleteReviews deletes review items for every user, along with every recording segment of that
+// camera that overlaps them. The recordings are gone for good, not just the review items. The
+// tracked objects inside stay. Needs the admin role. Unknown IDs are ignored and repeats are sent
+// once.
+func (c *Client) DeleteReviews(ctx context.Context, ids ...string) error {
+	if err := checkIDs("DeleteReviews", ids); err != nil {
+		return err
+	}
+	return c.action(ctx, http.MethodPost, "/reviews/delete", map[string]any{"ids": uniqueIDs(ids)})
+}
+
+// ReviewCounts are the alert and detection counts from [Client.ReviewSummary]. The reviewed counts are
+// for the current user.
+type ReviewCounts struct {
+	ReviewedAlert     int `json:"reviewed_alert"`
+	ReviewedDetection int `json:"reviewed_detection"`
+	TotalAlert        int `json:"total_alert"`
+	TotalDetection    int `json:"total_detection"`
+}
+
+// ReviewSummaryDay is one day of a [ReviewSummary].
+type ReviewSummaryDay struct {
+	Day string `json:"day"` // YYYY-MM-DD in the requested time zone
+	ReviewCounts
+}
+
+// ReviewSummary is the result of [Client.ReviewSummary].
+type ReviewSummary struct {
+	Last24Hours ReviewCounts       `json:"last24Hours"`
+	Days        []ReviewSummaryDay `json:"days"` // days with review items, newest first
+}
+
+// ReviewSummaryQuery filters [Client.ReviewSummary]. Zero fields mean all.
+type ReviewSummaryQuery struct {
+	Cameras []string
+	Labels  []string // audio labels only count in Last24Hours
+	Zones   []string // Frigate applies this to Last24Hours only, not to the days
+	// Timezone is an IANA name such as "Europe/Berlin" for where days begin. Empty means UTC.
+	Timezone string
+}
+
+var summaryDay = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+
+// ReviewSummary counts alerts and detections, reviewed and total, for the last 24 hours and for each
+// day that has review items. Frigate sends null sums when nothing matched; they come back as 0.
+func (c *Client) ReviewSummary(ctx context.Context, q ReviewSummaryQuery) (*ReviewSummary, error) {
+	v := url.Values{}
+	setList(v, "cameras", q.Cameras)
+	setList(v, "labels", q.Labels)
+	setList(v, "zones", q.Zones)
+	v.Set("timezone", recordingTimezone(q.Timezone))
+	var raw json.RawMessage
+	if err := c.GetJSON(ctx, "/review/summary", v, &raw); err != nil {
+		return nil, err
+	}
+	out := &ReviewSummary{Days: []ReviewSummaryDay{}}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return out, nil // an empty or odd answer counts as nothing
+	}
+	for k, b := range m {
+		switch {
+		case k == "last24Hours":
+			out.Last24Hours = reviewCounts(b)
+		case summaryDay.MatchString(k):
+			out.Days = append(out.Days, ReviewSummaryDay{Day: k, ReviewCounts: reviewCounts(b)})
+		}
+	}
+	sort.Slice(out.Days, func(i, j int) bool { return out.Days[i].Day > out.Days[j].Day })
+	return out, nil
+}
+
+func reviewCounts(b json.RawMessage) ReviewCounts {
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(b, &m)
+	return ReviewCounts{
+		ReviewedAlert:     count(m["reviewed_alert"]),
+		ReviewedDetection: count(m["reviewed_detection"]),
+		TotalAlert:        count(m["total_alert"]),
+		TotalDetection:    count(m["total_detection"]),
+	}
+}
+
+// count reads a number or a numeric string, and gives 0 for null or anything else.
+func count(b json.RawMessage) int {
+	var f float64
+	if json.Unmarshal(b, &f) != nil {
+		var s string
+		if json.Unmarshal(b, &s) != nil {
+			return 0
+		}
+		var err error
+		if f, err = strconv.ParseFloat(s, 64); err != nil {
+			return 0
+		}
+	}
+	if f < 0 || f > 1<<31-1 {
+		return 0
+	}
+	return int(f)
 }

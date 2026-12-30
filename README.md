@@ -44,11 +44,35 @@ for _, e := range events {
 }
 ```
 
-Also covered: review items (`Reviews`, `MarkReviewed`), sub labels, descriptions, retain and delete, manual events
-(`CreateEvent`, `EndEvent`), recordings (`Recordings`, `RecordingsSummary`, `RecordingDays`, `RecordingGaps`,
+Also covered: review items (`Reviews`, `MarkReviewed`, `ReviewSummary` for alert and detection counts, `DeleteReviews`),
+sub labels and plates (`SetSubLabel`, `SetRecognizedLicensePlate`), descriptions, retain and delete, manual events
+(`CreateEvent`, `EndEvent`), an object's `Timeline` (seen, entered a zone, stopped, gone), the values in use for filter
+menus (`Labels`, `SubLabels`, `RecognizedLicensePlates`), recordings (`Recordings`, `RecordingsSummary`, `RecordingDays`, `RecordingGaps`,
 `RecordingClip`), exports and export cases (`StartExport`, `StartExports`, `WaitForExport`, `ExportVideo`,
 `ExportCases`, `DeleteExports`), snapshots, thumbnails, clips, the latest camera frame, `/stats`, `/config` and `/version`. For anything else,
 `GetJSON` and `Do` send an authenticated request to any API path.
+
+### Review counts and timelines
+
+```go
+s, err := c.ReviewSummary(ctx, frigate.ReviewSummaryQuery{Cameras: []string{"front_door"}})
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("unreviewed alerts:", s.Last24Hours.TotalAlert-s.Last24Hours.ReviewedAlert)
+
+steps, err := c.Timeline(ctx, frigate.TimelineQuery{SourceIDs: []string{eventID}})
+for _, st := range steps {
+	fmt.Println(st.Timestamp.Time().Format(time.Kitchen), st.ClassType, st.Data.Zones)
+}
+```
+
+`ReviewSummary` also gives counts per day, newest first. Frigate applies zones and audio labels to the 24 hour
+counts only. `Timeline` is oldest first and Frigate applies the limit after sorting, so without `SourceIDs` you get
+the oldest entries.
+
+`DeleteReviews` needs an admin and is permanent: it also deletes every recording segment that overlaps the review
+items, for all users. The tracked objects inside stay.
 
 ### Exports
 

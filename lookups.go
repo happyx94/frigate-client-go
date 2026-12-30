@@ -1,0 +1,199 @@
+package frigate
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+)
+
+// Labels lists the labels that have tracked objects, on one camera or, with camera empty, on all the
+// cameras the user can see. The list is sorted. A camera that isn't configured or allowed gives a 403
+// [*APIError].
+func (c *Client) Labels(ctx context.Context, camera string) ([]string, error) {
+	var v url.Values
+	if camera != "" {
+		v = url.Values{"camera": {camera}}
+	}
+	return c.stringList(ctx, "/labels", v)
+}
+
+// SubLabels lists the sub labels in use, sorted. Frigate stores several names on one object joined, as
+// "Alice, Bob"; splitJoined lists each name on its own instead.
+func (c *Client) SubLabels(ctx context.Context, splitJoined bool) ([]string, error) {
+	return c.stringList(ctx, "/sub_labels", splitQuery(splitJoined))
+}
+
+// RecognizedLicensePlates lists the recognized license plates in use, sorted. splitJoined works as in
+// [Client.SubLabels].
+func (c *Client) RecognizedLicensePlates(ctx context.Context, splitJoined bool) ([]string, error) {
+	return c.stringList(ctx, "/recognized_license_plates", splitQuery(splitJoined))
+}
+
+func splitQuery(split bool) url.Values {
+	if !split {
+		return nil
+	}
+	return url.Values{"split_joined": {"1"}}
+}
+
+// stringList reads a JSON array of strings, skipping anything that isn't a string. An answer that
+// isn't an array gives an empty list.
+func (c *Client) stringList(ctx context.Context, path string, v url.Values) ([]string, error) {
+	var raw []json.RawMessage
+	if err := c.GetJSON(ctx, path, v, (*lenientList)(&raw)); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(raw))
+	for _, b := range raw {
+		var s string
+		if len(b) > 0 && b[0] == '"' && json.Unmarshal(b, &s) == nil {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// lenientList decodes a JSON array and treats anything else as empty.
+type lenientList []json.RawMessage
+
+func (l *lenientList) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || b[0] != '[' {
+		*l = nil
+		return nil
+	}
+	return json.Unmarshal(b, (*[]json.RawMessage)(l))
+}
+
+// TimelineClass says what a [TimelineEntry] records.
+type TimelineClass string
+
+// Timeline entry classes.
+const (
+	TimelineVisible     TimelineClass = "visible"      // first seen
+	TimelineEnteredZone TimelineClass = "entered_zone" // Data.Zones has the zones it is in
+	TimelineActive      TimelineClass = "active"       // moving again after being stationary
+	TimelineStationary  TimelineClass = "stationary"
+	TimelineAttribute   TimelineClass = "attribute" // Data.Attribute has what was seen, such as "face"
+	TimelineGone        TimelineClass = "gone"
+	TimelineHeard       TimelineClass = "heard"    // audio event
+	TimelineExternal    TimelineClass = "external" // manual event from the API
+)
+
+// TimelineEntry is one thing that happened to a tracked object or manual event.
+type TimelineEntry struct {
+	Timestamp Timestamp     `json:"timestamp"`
+	Camera    string        `json:"camera"`
+	Source    string        `json:"source"`    // "tracked_object", "audio" or "api" (manual events)
+	SourceID  string        `json:"source_id"` // the tracked object or event ID
+	ClassType TimelineClass `json:"class_type"`
+	Data      TimelineData  `json:"data"`
+}
+
+// TimelineData is the "data" object of a [TimelineEntry]. Which fields are set depends on ClassType.
+// Boxes and regions are relative to the frame (0 to 1), as [x, y, width, height]. A field Frigate sent
+// in another shape is left zero; Raw has the object as sent.
+type TimelineData struct {
+	Label        string
+	SubLabel     ScoredName // a name, or [name, score] for tracked objects
+	Box          []float64
+	Region       []float64
+	Score        float64
+	TopScore     float64
+	Zones        []string
+	Attribute    []string // older Frigate versions sent a single string
+	AttributeBox []float64
+	Raw          json.RawMessage
+}
+
+// UnmarshalJSON decodes each known field on its own, so one odd field doesn't fail the entry.
+func (d *TimelineData) UnmarshalJSON(b []byte) error {
+	*d = TimelineData{}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil || m == nil {
+		return nil
+	}
+	d.Raw = append(json.RawMessage(nil), bytes.TrimSpace(b)...)
+	field := func(key string, v any) { _ = json.Unmarshal(m[key], v) }
+	field("label", &d.Label)
+	field("sub_label", &d.SubLabel)
+	field("box", &d.Box)
+	field("region", &d.Region)
+	field("score", &d.Score)
+	field("top_score", &d.TopScore)
+	field("zones", &d.Zones)
+	field("attribute_box", &d.AttributeBox)
+	var one string
+	if json.Unmarshal(m["attribute"], &one) == nil {
+		if one != "" {
+			d.Attribute = []string{one}
+		}
+	} else {
+		field("attribute", &d.Attribute)
+	}
+	return nil
+}
+
+// MarshalJSON writes Raw when it is set, so a decoded entry round-trips unchanged. Otherwise it writes
+// the set fields under Frigate's names.
+func (d TimelineData) MarshalJSON() ([]byte, error) {
+	if len(d.Raw) > 0 {
+		return d.Raw, nil
+	}
+	m := map[string]any{}
+	set := func(key string, v any, ok bool) {
+		if ok {
+			m[key] = v
+		}
+	}
+	set("label", d.Label, d.Label != "")
+	set("sub_label", d.SubLabel, !d.SubLabel.IsZero())
+	set("box", d.Box, d.Box != nil)
+	set("region", d.Region, d.Region != nil)
+	set("score", d.Score, d.Score != 0)
+	set("top_score", d.TopScore, d.TopScore != 0)
+	set("zones", d.Zones, d.Zones != nil)
+	set("attribute", d.Attribute, d.Attribute != nil)
+	set("attribute_box", d.AttributeBox, d.AttributeBox != nil)
+	return json.Marshal(m)
+}
+
+// TimelineQuery filters [Client.Timeline]. Zero fields are left out of the request.
+type TimelineQuery struct {
+	Camera    string   // one camera; an unknown camera gives an empty list
+	SourceIDs []string // tracked object or manual event IDs
+	Limit     int      // Frigate's default is 100
+}
+
+// Timeline lists what happened to tracked objects and manual events, oldest first: seen, entered a
+// zone, stopped, moved again, got an attribute, gone. Pass SourceIDs for the story of specific objects.
+// Frigate applies Limit after sorting, so without SourceIDs you get the oldest entries it has.
+func (c *Client) Timeline(ctx context.Context, q TimelineQuery) ([]TimelineEntry, error) {
+	v := url.Values{}
+	if q.Camera != "" {
+		v.Set("camera", q.Camera)
+	}
+	setList(v, "source_id", q.SourceIDs)
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	var raw []json.RawMessage
+	if err := c.GetJSON(ctx, "/timeline", v, (*lenientList)(&raw)); err != nil {
+		return nil, err
+	}
+	out := make([]TimelineEntry, 0, len(raw))
+	for _, b := range raw {
+		if len(b) == 0 || b[0] != '{' {
+			continue
+		}
+		var e TimelineEntry
+		if err := json.Unmarshal(b, &e); err != nil {
+			return nil, fmt.Errorf("frigate: decode GET /timeline: %w", err)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}

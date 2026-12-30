@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+
+- `ReviewSummary` counts alerts and detections, reviewed and total, for the last 24 hours and for each day with
+  review items, newest day first. Takes cameras, labels, zones and a time zone. Null sums from Frigate come back as 0.
+- `Timeline` lists what happened to tracked objects and manual events, oldest first, by camera or by object ID.
+  `TimelineData` decodes each field on its own, so an older entry in another shape doesn't fail the call, and keeps
+  the object as sent in `Raw`.
+- `Labels`, `SubLabels` and `RecognizedLicensePlates` list the values in use, for filter menus. `splitJoined` splits
+  names Frigate stores joined, like `"Alice, Bob"`.
+- `SetRecognizedLicensePlate` sets or clears an object's plate, like `SetSubLabel`. Needs an admin.
+- `DeleteReviews` deletes review items and every recording segment that overlaps them. Needs an admin. Repeated
+  IDs are sent once.
+- The real-Frigate CI now checks the lookups, the timeline of a manual event, plate edits, the summary and the
+  admin checks on both writes.
+
 ## 0.5.1
 
 - `New` no longer repeats a rejected base URL in its error, since a malformed one can carry a password where it
