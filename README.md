@@ -62,6 +62,9 @@ if err != nil {
 fmt.Println("unreviewed alerts:", s.Last24Hours.TotalAlert-s.Last24Hours.ReviewedAlert)
 
 steps, err := c.Timeline(ctx, frigate.TimelineQuery{SourceIDs: []string{eventID}})
+if err != nil {
+	log.Fatal(err)
+}
 for _, st := range steps {
 	fmt.Println(st.Timestamp.Time().Format(time.Kitchen), st.ClassType, st.Data.Zones)
 }
@@ -72,7 +75,9 @@ counts only. `Timeline` is oldest first and Frigate applies the limit after sort
 the oldest entries.
 
 `DeleteReviews` needs an admin and is permanent: it also deletes every recording segment that overlaps the review
-items, for all users. The tracked objects inside stay.
+items, for all users. The tracked objects inside stay, but their clips stop playing since they come from those
+recordings. Snapshots stay. A review item that is still in progress (no end time yet) is deleted without its
+recordings, and Frigate writes it back on its next update.
 
 ### Exports
 

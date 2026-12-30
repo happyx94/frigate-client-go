@@ -104,7 +104,8 @@ func TestTimeline(t *testing.T) {
 		w.Write([]byte(`[
 			{"timestamp":"1734567889.5","camera":"porch","source":"api","source_id":"e1","class_type":"external","data":{"label":"doorbell","sub_label":null}},
 			{"timestamp":1734567890,"camera":"porch","source":"tracked_object","source_id":"e2","class_type":"entered_zone",
-			 "data":{"label":"person","sub_label":["Alice",0.91],"box":[0.1,0.2,0.3,0.4],"region":[0,0,0.5,0.5],"score":0.8,"top_score":0.85,"zones":["yard"]}},
+			 "data":{"label":"person","sub_label":["Alice",0.91],"box":[0.1,0.2,0.3,0.4],"region":[0,0,0.5,0.5],"score":0.8,"computed_score":0.82,"top_score":0.85,"zones":["yard"]}},
+			{"timestamp":"yesterday","camera":"porch","source_id":"e3","class_type":"visible","data":{}},
 			{"timestamp":1734567891,"camera":"porch","source":"tracked_object","source_id":"e2","class_type":"attribute",
 			 "data":{"label":"person","attribute":"face","attribute_box":[0.2,0.2,0.1,0.1],"zones":"oops"}},
 			{"timestamp":1734567892,"camera":"porch","source":"tracked_object","source_id":"e2","class_type":"attribute","data":{"attribute":["face","license_plate"]}},
@@ -128,7 +129,7 @@ func TestTimeline(t *testing.T) {
 	}
 	d := list[1].Data
 	if list[1].ClassType != TimelineEnteredZone || d.SubLabel != (ScoredName{"Alice", 0.91}) || !reflect.DeepEqual(d.Zones, []string{"yard"}) ||
-		!reflect.DeepEqual(d.Box, []float64{0.1, 0.2, 0.3, 0.4}) || d.Score != 0.8 || d.TopScore != 0.85 || len(d.Region) != 4 {
+		!reflect.DeepEqual(d.Box, []float64{0.1, 0.2, 0.3, 0.4}) || d.Score != 0.8 || d.ComputedScore != 0.82 || d.TopScore != 0.85 || len(d.Region) != 4 {
 		t.Fatalf("entry 1: %+v", d)
 	}
 	d = list[2].Data
@@ -156,6 +157,34 @@ func TestTimeline(t *testing.T) {
 
 	if _, err := c.Timeline(ctx, TimelineQuery{SourceIDs: []string{}}); err != nil || query != "" {
 		t.Fatalf("empty query %q %v", query, err)
+	}
+}
+
+func TestTimelineDataPartialField(t *testing.T) {
+	// A list that only half decodes is left zero, not half filled.
+	var d TimelineData
+	if err := json.Unmarshal([]byte(`{"box":[0.1,"x"],"zones":["a",1],"score":"high","label":"car"}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Box != nil || d.Zones != nil || d.Score != 0 || d.Label != "car" {
+		t.Fatalf("%+v", d)
+	}
+	// Edits are ignored while Raw is set.
+	d.Label = "truck"
+	if b, _ := json.Marshal(d); !strings.Contains(string(b), `"label":"car"`) {
+		t.Fatalf("marshal: %s", b)
+	}
+	d.Raw = nil
+	if b, _ := json.Marshal(d); string(b) != `{"label":"truck"}` {
+		t.Fatalf("marshal without raw: %s", b)
+	}
+}
+
+func TestCountClamps(t *testing.T) {
+	for in, want := range map[string]int{`3`: 3, `"7"`: 7, `null`: 0, `-1`: 0, `"NaN"`: 0, `1e12`: 1<<31 - 1, `"Inf"`: 1<<31 - 1, `true`: 0} {
+		if got := count(json.RawMessage(in)); got != want {
+			t.Errorf("count(%s) = %d, want %d", in, got, want)
+		}
 	}
 }
 

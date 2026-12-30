@@ -587,18 +587,20 @@ func TestLiveLookupsTimelineAndSummary(t *testing.T) {
 		}
 		return false
 	}
-	// until retries f for up to 30 seconds while it returns false or an error.
-	until := func(what string, f func() (bool, error)) {
+	// until retries f for up to 30 seconds while it returns false or an error. f returns the value it
+	// checked, which is printed if it never passes.
+	until := func(what string, f func() (any, bool, error)) {
 		t.Helper()
+		var last any
 		var ok bool
 		var err error
 		for i := 0; i < 60; i++ {
-			if ok, err = f(); ok && err == nil {
+			if last, ok, err = f(); ok && err == nil {
 				return
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
-		t.Fatalf("%s: %v", what, err)
+		t.Fatalf("%s: last saw %v, err %v", what, last, err)
 	}
 
 	id, err := admin.CreateEvent(ctx, "test_cam", "package", &CreateEventOptions{SubLabel: "Carol, Dave", Duration: 5 * time.Second})
@@ -610,7 +612,7 @@ func TestLiveLookupsTimelineAndSummary(t *testing.T) {
 		_ = admin.DeleteEvent(context.Background(), id)
 	})
 
-	until("labels", func() (bool, error) { l, err := c.Labels(ctx, ""); return has(l, "package"), err })
+	until("labels", func() (any, bool, error) { l, err := c.Labels(ctx, ""); return l, has(l, "package"), err })
 	if l, err := c.Labels(ctx, "test_cam"); err != nil || !has(l, "package") {
 		t.Fatalf("labels on test_cam: %v %v", l, err)
 	}
@@ -618,19 +620,16 @@ func TestLiveLookupsTimelineAndSummary(t *testing.T) {
 	if _, err := c.Labels(ctx, "no_such_cam"); !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
 		t.Fatalf("labels on unknown camera: %v", err)
 	}
-	until("sub labels", func() (bool, error) { l, err := c.SubLabels(ctx, false); return has(l, "Carol, Dave"), err })
+	until("sub labels", func() (any, bool, error) { l, err := c.SubLabels(ctx, false); return l, has(l, "Carol, Dave"), err })
 	if l, err := c.SubLabels(ctx, true); err != nil || !has(l, "Carol") || !has(l, "Dave") || has(l, "Carol, Dave") {
 		t.Fatalf("split sub labels: %v %v", l, err)
 	}
-	if l, err := c.RecognizedLicensePlates(ctx, true); err != nil || l == nil {
-		t.Fatalf("plates: %v %v", l, err)
-	}
 
 	var tl []TimelineEntry
-	until("timeline", func() (bool, error) {
+	until("timeline", func() (any, bool, error) {
 		var err error
 		tl, err = c.Timeline(ctx, TimelineQuery{SourceIDs: []string{id}})
-		return len(tl) > 0, err
+		return tl, len(tl) > 0, err
 	})
 	e := tl[0]
 	if e.SourceID != id || e.ClassType != TimelineExternal || e.Source != "api" || e.Camera != "test_cam" || e.Timestamp.IsZero() || e.Data.Label != "package" {
@@ -644,12 +643,21 @@ func TestLiveLookupsTimelineAndSummary(t *testing.T) {
 	if err := c.SetRecognizedLicensePlate(ctx, id, "ABC123", 0.9); !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
 		t.Fatalf("viewer plate: %v", err)
 	}
+	// Frigate writes the plate into the stored event, ended or not, so the lookup picks it up.
+	plates := func(want bool) func() (any, bool, error) {
+		return func() (any, bool, error) {
+			l, err := c.RecognizedLicensePlates(ctx, false)
+			return l, has(l, "ABC123") == want, err
+		}
+	}
 	if err := admin.SetRecognizedLicensePlate(ctx, id, "ABC123", 0.9); err != nil {
 		t.Fatal(err)
 	}
+	until("plate set", plates(true))
 	if err := admin.SetRecognizedLicensePlate(ctx, id, "", 0); err != nil {
 		t.Fatal(err)
 	}
+	until("plate cleared", plates(false))
 	if err := admin.SetRecognizedLicensePlate(ctx, "no_such_event", "ABC123", 0); !IsNotFound(err) {
 		t.Fatalf("plate on unknown event: %v", err)
 	}
@@ -674,6 +682,49 @@ func TestLiveLookupsTimelineAndSummary(t *testing.T) {
 	}
 	if err := admin.DeleteReviews(ctx, "no_such_review"); err != nil {
 		t.Fatal(err)
+	}
+
+	// The manual event opens an alert on test_cam, which ends about 40 seconds (the alert cutoff) after
+	// the event does. Wait for it to end: Frigate writes an item that is still open back on its next
+	// update. Deleting it also deletes the recordings under it, which is fine here: this container is
+	// thrown away and no later test reads them.
+	var item *ReviewSegment
+	for i := 0; i < 240 && item == nil; i++ {
+		list, err := admin.Reviews(ctx, ReviewsQuery{Cameras: []string{"test_cam"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range list {
+			if has(list[j].Data.Detections, id) && !list[j].InProgress() {
+				item = &list[j]
+				break
+			}
+		}
+		if item == nil {
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	if item == nil {
+		// Frigate's review timing depends on the camera's frames reaching it; don't fail on that.
+		t.Logf("no ended review item for %s within 2 minutes; successful DeleteReviews not checked", id)
+	} else {
+		if err := admin.DeleteReviews(ctx, item.ID); err != nil {
+			t.Fatal(err)
+		}
+		until("review deleted", func() (any, bool, error) {
+			_, err := admin.Review(ctx, item.ID)
+			return err, IsNotFound(err), nil
+		})
+		list, err := admin.Reviews(ctx, ReviewsQuery{Cameras: []string{"test_cam"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range list {
+			if r.ID == item.ID {
+				t.Fatalf("review %s still listed after delete", item.ID)
+			}
+		}
+		t.Logf("deleted review item %s", item.ID)
 	}
 	t.Logf("%d timeline entries for %s, %d summary days", len(tl), id, len(s.Days))
 }

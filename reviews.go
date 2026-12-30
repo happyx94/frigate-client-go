@@ -3,7 +3,7 @@ package frigate
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -111,16 +111,22 @@ func (c *Client) MarkUnreviewed(ctx context.Context, ids ...string) error {
 }
 
 func (c *Client) markReviewed(ctx context.Context, ids []string, reviewed bool) error {
-	if len(ids) == 0 {
-		return errors.New("frigate: no review IDs given")
+	fn := "MarkReviewed"
+	if !reviewed {
+		fn = "MarkUnreviewed"
 	}
-	return c.action(ctx, http.MethodPost, "/reviews/viewed", map[string]any{"ids": ids, "reviewed": reviewed})
+	if err := checkIDs(fn, ids); err != nil {
+		return err
+	}
+	return c.action(ctx, http.MethodPost, "/reviews/viewed", map[string]any{"ids": uniqueIDs(ids), "reviewed": reviewed})
 }
 
 // DeleteReviews deletes review items for every user, along with every recording segment of that
 // camera that overlaps them. The recordings are gone for good, not just the review items. The
-// tracked objects inside stay. Needs the admin role. Unknown IDs are ignored and repeats are sent
-// once.
+// tracked objects inside stay, but their clips stop playing, since clips come from those recordings;
+// snapshots stay. A review item still in progress (no end time yet) is deleted without its
+// recordings, and Frigate writes it back on its next update. Needs the admin role. Unknown IDs are
+// ignored and repeats are sent once.
 func (c *Client) DeleteReviews(ctx context.Context, ids ...string) error {
 	if err := checkIDs("DeleteReviews", ids); err != nil {
 		return err
@@ -200,7 +206,8 @@ func reviewCounts(b json.RawMessage) ReviewCounts {
 	}
 }
 
-// count reads a number or a numeric string, and gives 0 for null or anything else.
+// count reads a number or a numeric string, and gives 0 for null or anything else. Values are clamped
+// to 0..2^31-1.
 func count(b json.RawMessage) int {
 	var f float64
 	if json.Unmarshal(b, &f) != nil {
@@ -213,8 +220,11 @@ func count(b json.RawMessage) int {
 			return 0
 		}
 	}
-	if f < 0 || f > 1<<31-1 {
+	switch {
+	case math.IsNaN(f) || f < 0:
 		return 0
+	case f > 1<<31-1:
+		return 1<<31 - 1
 	}
 	return int(f)
 }

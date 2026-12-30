@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.1
+
+- `Timeline` skips an entry that won't decode, such as one with a bad timestamp, instead of failing the call.
+- A `TimelineData` field that only partly decodes is now left zero instead of half filled.
+- `TimelineData` has `ComputedScore`.
+- `MarkReviewed` and `MarkUnreviewed` reject empty IDs and send repeats once, like `DeleteReviews`.
+- `ReviewSummary` counts above 2^31-1 are clamped instead of read as 0.
+- Docs: `DeleteReviews` also stops clips of the tracked objects in those items from playing (snapshots stay), and an
+  item still in progress is deleted without its recordings and comes back on Frigate's next update. The
+  `TimelineData.Attribute` comment had the string and list shapes the wrong way round.
+- The real-Frigate CI now checks that plate edits show up in `RecognizedLicensePlates` and that a successful
+  `DeleteReviews` removes the item.
+
 ## 0.6.0
 
 - `ReviewSummary` counts alerts and detections, reviewed and total, for the last 24 hours and for each day with

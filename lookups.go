@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"strconv"
 )
@@ -97,16 +96,17 @@ type TimelineEntry struct {
 // Boxes and regions are relative to the frame (0 to 1), as [x, y, width, height]. A field Frigate sent
 // in another shape is left zero; Raw has the object as sent.
 type TimelineData struct {
-	Label        string
-	SubLabel     ScoredName // a name, or [name, score] for tracked objects
-	Box          []float64
-	Region       []float64
-	Score        float64
-	TopScore     float64
-	Zones        []string
-	Attribute    []string // older Frigate versions sent a single string
-	AttributeBox []float64
-	Raw          json.RawMessage
+	Label         string
+	SubLabel      ScoredName // a name, or [name, score] for tracked objects
+	Box           []float64
+	Region        []float64
+	Score         float64
+	ComputedScore float64
+	TopScore      float64
+	Zones         []string
+	Attribute     []string // Frigate sends one name as a string; a list is accepted too
+	AttributeBox  []float64
+	Raw           json.RawMessage
 }
 
 // UnmarshalJSON decodes each known field on its own, so one odd field doesn't fail the entry.
@@ -117,28 +117,41 @@ func (d *TimelineData) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	d.Raw = append(json.RawMessage(nil), bytes.TrimSpace(b)...)
-	field := func(key string, v any) { _ = json.Unmarshal(m[key], v) }
-	field("label", &d.Label)
-	field("sub_label", &d.SubLabel)
-	field("box", &d.Box)
-	field("region", &d.Region)
-	field("score", &d.Score)
-	field("top_score", &d.TopScore)
-	field("zones", &d.Zones)
-	field("attribute_box", &d.AttributeBox)
+	field(m, "label", &d.Label)
+	field(m, "sub_label", &d.SubLabel)
+	field(m, "box", &d.Box)
+	field(m, "region", &d.Region)
+	field(m, "score", &d.Score)
+	field(m, "computed_score", &d.ComputedScore)
+	field(m, "top_score", &d.TopScore)
+	field(m, "zones", &d.Zones)
+	field(m, "attribute_box", &d.AttributeBox)
 	var one string
 	if json.Unmarshal(m["attribute"], &one) == nil {
 		if one != "" {
 			d.Attribute = []string{one}
 		}
 	} else {
-		field("attribute", &d.Attribute)
+		field(m, "attribute", &d.Attribute)
 	}
 	return nil
 }
 
+// field decodes m[key] into dst, leaving dst alone when the key is missing or doesn't decode.
+func field[T any](m map[string]json.RawMessage, key string, dst *T) {
+	b, ok := m[key]
+	if !ok {
+		return
+	}
+	var v T
+	if json.Unmarshal(b, &v) == nil {
+		*dst = v
+	}
+}
+
 // MarshalJSON writes Raw when it is set, so a decoded entry round-trips unchanged. Otherwise it writes
-// the set fields under Frigate's names.
+// the set fields under Frigate's names. Once Raw is set, edits to the other fields are ignored; clear Raw
+// to encode them.
 func (d TimelineData) MarshalJSON() ([]byte, error) {
 	if len(d.Raw) > 0 {
 		return d.Raw, nil
@@ -154,6 +167,7 @@ func (d TimelineData) MarshalJSON() ([]byte, error) {
 	set("box", d.Box, d.Box != nil)
 	set("region", d.Region, d.Region != nil)
 	set("score", d.Score, d.Score != 0)
+	set("computed_score", d.ComputedScore, d.ComputedScore != 0)
 	set("top_score", d.TopScore, d.TopScore != 0)
 	set("zones", d.Zones, d.Zones != nil)
 	set("attribute", d.Attribute, d.Attribute != nil)
@@ -170,7 +184,8 @@ type TimelineQuery struct {
 
 // Timeline lists what happened to tracked objects and manual events, oldest first: seen, entered a
 // zone, stopped, moved again, got an attribute, gone. Pass SourceIDs for the story of specific objects.
-// Frigate applies Limit after sorting, so without SourceIDs you get the oldest entries it has.
+// Frigate applies Limit after sorting, so without SourceIDs you get the oldest entries it has. Entries
+// that don't decode are skipped.
 func (c *Client) Timeline(ctx context.Context, q TimelineQuery) ([]TimelineEntry, error) {
 	v := url.Values{}
 	if q.Camera != "" {
@@ -190,10 +205,9 @@ func (c *Client) Timeline(ctx context.Context, q TimelineQuery) ([]TimelineEntry
 			continue
 		}
 		var e TimelineEntry
-		if err := json.Unmarshal(b, &e); err != nil {
-			return nil, fmt.Errorf("frigate: decode GET /timeline: %w", err)
+		if json.Unmarshal(b, &e) == nil {
+			out = append(out, e)
 		}
-		out = append(out, e)
 	}
 	return out, nil
 }

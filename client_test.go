@@ -402,6 +402,24 @@ func TestMarkReviewedNeedsIDs(t *testing.T) {
 	if err := c.MarkUnreviewed(context.Background()); err == nil {
 		t.Fatal("want error")
 	}
+	if err := c.MarkReviewed(context.Background(), "a", ""); err == nil || !strings.Contains(err.Error(), "MarkReviewed got an empty ID") {
+		t.Fatalf("empty ID: %v", err)
+	}
+}
+
+func TestMarkReviewedSendsRepeatsOnce(t *testing.T) {
+	var body string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		w.Write([]byte(`{"success":true,"message":"ok"}`))
+	})
+	if err := c.MarkUnreviewed(context.Background(), "a", "b", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if body != `{"ids":["a","b"],"reviewed":false}` {
+		t.Fatalf("body %s", body)
+	}
 }
 
 func TestMedia(t *testing.T) {
