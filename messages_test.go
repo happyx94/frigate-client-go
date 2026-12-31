@@ -3,6 +3,7 @@ package frigate
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -258,7 +259,7 @@ func TestTimestamp(t *testing.T) {
 			t.Errorf("%s: got %v", in, float64(ts))
 		}
 	}
-	for _, bad := range []string{`"yesterday"`, `true`, `{}`} {
+	for _, bad := range []string{`"yesterday"`, `true`, `{}`, `"nan"`, `"NaN"`, `"Inf"`, `"-infinity"`} {
 		var ts Timestamp
 		if err := json.Unmarshal([]byte(bad), &ts); err == nil {
 			t.Errorf("%s: want error", bad)
@@ -266,6 +267,11 @@ func TestTimestamp(t *testing.T) {
 	}
 	if !Timestamp(0).Time().IsZero() {
 		t.Error("zero should map to zero time")
+	}
+	for _, f := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1e300, -1e300} {
+		if got := Timestamp(f).Time(); !got.IsZero() {
+			t.Errorf("Timestamp(%v).Time() = %v, want zero time", f, got)
+		}
 	}
 	now := time.Date(2026, 1, 2, 3, 4, 5, 250_000_000, time.UTC)
 	if got := TimestampOf(now).Time().UTC(); !got.Equal(now) {

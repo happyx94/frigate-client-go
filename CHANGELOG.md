@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Timestamp` rejects `"nan"`, `"inf"` and `"infinity"` strings with the usual bad timestamp error. They used to decode,
+  and `Time()` then gave a date in the year 292277026596. `Time()` also returns the zero time for a NaN, infinite or
+  out-of-range value instead of that date.
 - The `save-alert-clips` example counts a 404 as a failure instead of no recording. No Frigate version answers
   404 for a range with nothing recorded, so a 404 means a wrong URL or a proxy problem.
 

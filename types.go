@@ -18,12 +18,14 @@ func TimestampOf(t time.Time) Timestamp {
 }
 
 // Time returns ts as a time.Time in the local zone, rounded to the microsecond, which is the
-// precision Frigate works in. The zero Timestamp returns the zero time.Time.
+// precision Frigate works in. The zero Timestamp, and one that is NaN, infinite or too large for
+// int64 seconds, returns the zero time.Time.
 func (ts Timestamp) Time() time.Time {
-	if ts == 0 {
+	f := float64(ts)
+	if f == 0 || math.IsNaN(f) || math.Abs(f) >= 1<<63 {
 		return time.Time{}
 	}
-	sec, frac := math.Modf(float64(ts))
+	sec, frac := math.Modf(f)
 	return time.Unix(int64(sec), 0).Add(time.Duration(math.Round(frac*1e6)) * time.Microsecond)
 }
 
@@ -52,6 +54,9 @@ func (ts *Timestamp) UnmarshalJSON(b []byte) error {
 			return nil
 		}
 		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return fmt.Errorf("frigate: bad timestamp %q", s)
+			}
 			*ts = Timestamp(f)
 			return nil
 		}
