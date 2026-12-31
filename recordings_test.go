@@ -202,7 +202,7 @@ func TestRecordingGaps(t *testing.T) {
 func TestRecordingClip(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {
-		case "/api/front%20door/start/1766900000/end/1766900030.25/clip.mp4":
+		case "/api/front%20door/start/1766900000.0/end/1766900030.25/clip.mp4":
 			w.Write([]byte("MP4"))
 		case "/api/cam/start/1/end/2/clip.mp4":
 			w.WriteHeader(http.StatusBadRequest)
@@ -236,8 +236,26 @@ func TestRecordingClip(t *testing.T) {
 	}
 
 	u, _ := New("https://nvr.example.com:8971")
-	if got := u.RecordingClipURL("front door", start, end); got != "https://nvr.example.com:8971/api/front%20door/start/1766900000/end/1766900030.25/clip.mp4" {
+	if got := u.RecordingClipURL("front door", start, end); got != "https://nvr.example.com:8971/api/front%20door/start/1766900000.0/end/1766900030.25/clip.mp4" {
 		t.Errorf("url %s", got)
+	}
+}
+
+// Frigate 0.14 only routes both times whole or both with a decimal point, so a mix gets a ".0".
+func TestRecordingClipTimesMatch(t *testing.T) {
+	u, _ := New("http://f")
+	for _, tc := range []struct {
+		start, end time.Time
+		want       string
+	}{
+		{time.Unix(100, 0), time.Unix(200, 0), "/start/100/end/200/"},
+		{time.Unix(100, 500_000_000), time.Unix(200, 250_000_000), "/start/100.5/end/200.25/"},
+		{time.Unix(100, 0), time.Unix(200, 250_000_000), "/start/100.0/end/200.25/"},
+		{time.Unix(100, 500_000_000), time.Unix(200, 0), "/start/100.5/end/200.0/"},
+	} {
+		if got := u.RecordingClipURL("cam", tc.start, tc.end); got != "http://f/api/cam"+tc.want+"clip.mp4" {
+			t.Errorf("%v-%v: %s", tc.start.Unix(), tc.end.Unix(), got)
+		}
 	}
 }
 
@@ -266,5 +284,21 @@ func TestRecordingPathsEscaped(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("got %q, want %q", got[i], want[i])
 		}
+	}
+}
+
+func TestRecordingClipFractionalStartWholeEnd(t *testing.T) {
+	var path string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.EscapedPath()
+		w.Write([]byte("MP4"))
+	})
+	rc, err := c.RecordingClip(context.Background(), "cam", time.Unix(100, 500_000_000), time.Unix(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Close()
+	if path != "/api/cam/start/100.5/end/200.0/clip.mp4" {
+		t.Errorf("path %s", path)
 	}
 }

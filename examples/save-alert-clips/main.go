@@ -13,9 +13,10 @@
 // copies on the same folder at once.
 //
 // Clips are cut from the camera's recordings for the alert's time span, so this works on Frigate 0.14
-// and later (the review clip route only arrived in 0.18). They start at the keyframe at or before the
-// alert, so they can run a second or two long. When nothing was recorded, 0.17 and later answer 400,
-// 0.14 answers 500 and 0.15 and 0.16 send an empty file; all three count as no recording.
+// and later (the review clip route only arrived in 0.18). The span is widened to whole seconds, which
+// every version accepts, and the clip starts at the keyframe at or before it, so clips can run a second
+// or two long. When nothing was recorded, 0.17 and later answer 400, 0.14 answers 500 and 0.15 and
+// 0.16 send an empty file; all three count as no recording.
 //
 // It exits 1 if a clip failed to download or the marks failed, and 2 for bad arguments. Alerts with no
 // recording (recording off for that camera, or already deleted) are counted but don't fail the run.
@@ -27,6 +28,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -147,7 +149,11 @@ func noRecording(ae *frigate.APIError) bool {
 // download writes the clip to file+".part" and renames it when complete, so a cut-off download never
 // sits under the final name.
 func download(ctx context.Context, c *frigate.Client, r *frigate.ReviewSegment, file string) error {
-	body, err := c.RecordingClip(ctx, r.Camera, r.StartTime.Time(), r.EndTime.Time())
+	// Whole seconds, widened outward. Frigate 0.14 only takes two whole times or two with a decimal
+	// point, and whole ones work on every version.
+	start := time.Unix(int64(math.Floor(float64(r.StartTime))), 0)
+	end := time.Unix(int64(math.Ceil(float64(*r.EndTime))), 0)
+	body, err := c.RecordingClip(ctx, r.Camera, start, end)
 	if err != nil {
 		return err
 	}

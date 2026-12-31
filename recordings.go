@@ -168,8 +168,24 @@ func (c *Client) RecordingGaps(ctx context.Context, cameras []string, after, bef
 	return out, nil
 }
 
+// pathTimes formats a start and end for a /start/{start}/end/{end} path. Frigate 0.14 routes those
+// only when both times are whole or both have a decimal point; a whole start with a fractional end
+// matched neither and got a 404. So when they differ, the whole one gets a ".0".
+func pathTimes(start, end time.Time) (string, string) {
+	s, e := TimestampOf(start).String(), TimestampOf(end).String()
+	if sd, ed := strings.Contains(s, "."), strings.Contains(e, "."); sd != ed {
+		if sd {
+			e += ".0"
+		} else {
+			s += ".0"
+		}
+	}
+	return s, e
+}
+
 func recordingClipPath(camera string, start, end time.Time) string {
-	return "/" + url.PathEscape(camera) + "/start/" + TimestampOf(start).String() + "/end/" + TimestampOf(end).String() + "/clip.mp4"
+	s, e := pathTimes(start, end)
+	return "/" + url.PathEscape(camera) + "/start/" + s + "/end/" + e + "/clip.mp4"
 }
 
 // RecordingClipURL returns the URL of an MP4 of a camera's recordings between start and end. Both
@@ -179,10 +195,11 @@ func (c *Client) RecordingClipURL(camera string, start, end time.Time) string {
 }
 
 // RecordingClip streams an MP4 of a camera's recordings between start and end. The caller must close
-// it. It is not capped by [WithMaxResponseSize]. Frigate answers 400 when there is nothing recorded in
-// the range. It copies the stream without re-encoding, so the clip starts at the keyframe at or before
-// start and can run a little long. Frigate starts streaming before the clip is done, so a failure part
-// way through shows up as a short file rather than an error.
+// it. It is not capped by [WithMaxResponseSize]. When nothing was recorded in the range, Frigate 0.17
+// and later answer 400, 0.15 and 0.16 send an empty 200, and 0.14 answers 500. It copies the stream
+// without re-encoding, so the clip starts at the keyframe at or before start and can run a little
+// long. From 0.15 Frigate starts streaming before the clip is done, so a failure part way through
+// shows up as a short file rather than an error.
 func (c *Client) RecordingClip(ctx context.Context, camera string, start, end time.Time) (io.ReadCloser, error) {
 	if start.IsZero() || end.IsZero() || !end.After(start) {
 		return nil, errors.New("frigate: RecordingClip needs a start and an end after it")

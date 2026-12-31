@@ -76,7 +76,8 @@ func (c *Client) ClipURL(id string) string {
 	return c.URL("/events/"+url.PathEscape(id)+"/clip.mp4", nil)
 }
 
-// ReviewClip streams the MP4 clip of a review item. The caller must close it.
+// ReviewClip streams the MP4 clip of a review item. The caller must close it. Needs Frigate 0.18;
+// older servers answer 404. For those, cut the item's time span with [Client.RecordingClip].
 func (c *Client) ReviewClip(ctx context.Context, id string) (io.ReadCloser, error) {
 	resp, err := c.Do(ctx, http.MethodGet, "/review/"+url.PathEscape(id)+"/clip.mp4", nil, nil)
 	if err != nil {

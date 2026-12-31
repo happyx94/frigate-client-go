@@ -187,7 +187,8 @@ func (c *Client) StartExport(ctx context.Context, camera string, start, end time
 		}
 		body["export_case_id"] = opt.CaseID
 	}
-	tail := "/" + url.PathEscape(camera) + "/start/" + TimestampOf(start).String() + "/end/" + TimestampOf(end).String()
+	s, e := pathTimes(start, end)
+	tail := "/" + url.PathEscape(camera) + "/start/" + s + "/end/" + e
 	if opt.Timelapse {
 		id, err := c.startExport(ctx, "/export/custom"+tail, body)
 		// Before 0.18 there is no custom endpoint and the route itself is missing.

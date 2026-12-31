@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -104,10 +106,15 @@ func (f *fakeFrigate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reviewFor finds the alert whose camera and exact start and end are in a recordings clip path.
+var wholeSeconds = regexp.MustCompile(`^[0-9]+$`)
+
+// reviewFor finds the alert whose camera is in a recordings clip path, with its start and end
+// widened to whole seconds. Frigate 0.14 only routes two whole times or two with a decimal point;
+// the example always sends whole ones, so anything else is refused here.
 func (f *fakeFrigate) reviewFor(path string) string {
 	parts := strings.Split(strings.TrimPrefix(path, "/api/"), "/")
-	if len(parts) != 6 || parts[1] != "start" || parts[3] != "end" {
+	if len(parts) != 6 || parts[1] != "start" || parts[3] != "end" ||
+		!wholeSeconds.MatchString(parts[2]) || !wholeSeconds.MatchString(parts[4]) {
 		return ""
 	}
 	s, err1 := strconv.ParseFloat(parts[2], 64)
@@ -116,7 +123,7 @@ func (f *fakeFrigate) reviewFor(path string) string {
 		return ""
 	}
 	for _, r := range f.reviews {
-		if r.Camera == parts[0] && r.EndTime != nil && math.Abs(r.StartTime-s) < 1e-6 && math.Abs(*r.EndTime-e) < 1e-6 {
+		if r.Camera == parts[0] && r.EndTime != nil && math.Floor(r.StartTime) == s && math.Ceil(*r.EndTime) == e {
 			return r.ID
 		}
 	}
@@ -350,7 +357,8 @@ func TestCutsClipFromRecordingsOfEachAlertsCamera(t *testing.T) {
 	if strings.Join(res.Saved, ",") != "side" || strings.Join(res.NoRecording, ",") != "zero" || len(res.Failed) != 0 {
 		t.Fatalf("saved %v, no recording %v, failed %v", res.Saved, res.NoRecording, res.Failed)
 	}
-	want := "/api/side%20yard/start/" + frigate.Timestamp(side.StartTime).String() + "/end/" + frigate.Timestamp(*side.EndTime).String() + "/clip.mp4"
+	// whole seconds, widened outward, so Frigate 0.14 takes the path
+	want := fmt.Sprintf("/api/side%%20yard/start/%d/end/%d/clip.mp4", now.Unix()-600, now.Unix()-590)
 	if len(ff.clipPaths) != 1 || ff.clipPaths[0] != want {
 		t.Fatalf("clip requests %v, want [%s]", ff.clipPaths, want)
 	}

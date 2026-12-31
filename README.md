@@ -240,7 +240,9 @@ of each file lists every setting.
   a `*TooLargeError`. Change it with `WithMaxResponseSize`; clips and `Do` stream and are not capped.
 - `RecordingClip` copies the stream without re-encoding, so it starts at the keyframe at or before `start` and can
   run a little long. Frigate starts streaming before the clip is done, so a failure part way through gives a short
-  file, not an error. A range with nothing recorded is a 400 `*APIError`.
+  file, not an error. A range with nothing recorded is a 400 `*APIError` on Frigate 0.17 and later; 0.15 and 0.16
+  send an empty 200 and 0.14 a 500. `ReviewClip` needs Frigate 0.18; on older servers use `RecordingClip` with the
+  item's start and end.
 - Frigate 0.18 changed the export endpoints: timelapses moved to a custom export endpoint, deletes became a bulk
   call, and queued exports got a jobs API. The export calls handle both, back to 0.15. On servers before 0.18 a
   failed export just disappears, so `WaitForExport` runs until its context ends.

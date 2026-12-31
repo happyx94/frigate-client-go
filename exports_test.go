@@ -74,7 +74,7 @@ func TestStartExport(t *testing.T) {
 	if err != nil || id != "front_door_x1y2z3" {
 		t.Fatal(id, err)
 	}
-	if paths[0] != "/api/export/front%20door/start/1766900000/end/1766900030.5" || bodies[0]["source"] != "recordings" || len(bodies[0]) != 1 {
+	if paths[0] != "/api/export/front%20door/start/1766900000.0/end/1766900030.5" || bodies[0]["source"] != "recordings" || len(bodies[0]) != 1 {
 		t.Fatalf("%v %v", paths, bodies)
 	}
 
@@ -82,7 +82,7 @@ func TestStartExport(t *testing.T) {
 	if _, err := c.StartExport(ctx, "front door", start, end, &ExportOptions{Name: "Gate", Preview: true, Timelapse: true}); err != nil {
 		t.Fatal(err)
 	}
-	if paths[1] != "/api/export/custom/front%20door/start/1766900000/end/1766900030.5" || bodies[1]["name"] != "Gate" ||
+	if paths[1] != "/api/export/custom/front%20door/start/1766900000.0/end/1766900030.5" || bodies[1]["name"] != "Gate" ||
 		bodies[1]["source"] != "preview" || bodies[1]["playback"] != "" {
 		t.Fatalf("%v %v", paths[1], bodies[1])
 	}
@@ -92,7 +92,7 @@ func TestStartExport(t *testing.T) {
 	if _, err := c.StartExport(ctx, "front door", start, end, &ExportOptions{Timelapse: true}); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 4 || paths[3] != "/api/export/front%20door/start/1766900000/end/1766900030.5" || bodies[3]["playback"] != "timelapse_25x" {
+	if len(paths) != 4 || paths[3] != "/api/export/front%20door/start/1766900000.0/end/1766900030.5" || bodies[3]["playback"] != "timelapse_25x" {
 		t.Fatalf("%v %v", paths, bodies)
 	}
 
@@ -303,5 +303,20 @@ func TestVersionBefore(t *testing.T) {
 		if versionBefore(v, 0, 16) != want {
 			t.Errorf("%q", v)
 		}
+	}
+}
+
+// A fractional start with a whole end: the end gets the ".0" so Frigate 0.14 can route it.
+func TestStartExportFractionalStartWholeEnd(t *testing.T) {
+	var path string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.EscapedPath()
+		w.Write([]byte(`{"success":true,"message":"Export queued.","export_id":"cam_x"}`))
+	})
+	if _, err := c.StartExport(context.Background(), "cam", time.Unix(1766900000, 500_000_000), time.Unix(1766900030, 0), nil); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/api/export/cam/start/1766900000.5/end/1766900030.0" {
+		t.Errorf("path %s", path)
 	}
 }
