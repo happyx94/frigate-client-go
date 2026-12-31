@@ -16,7 +16,7 @@
 // and later (the review clip route only arrived in 0.18). The span is widened to whole seconds, which
 // every version accepts, and the clip starts at the keyframe at or before it, so clips can run a second
 // or two long. When nothing was recorded, 0.17 and later answer 400, 0.14 answers 500 and 0.15 and
-// 0.16 send an empty file; all three count as no recording.
+// 0.16 send an empty file; all three count as no recording. Anything else, 404 included, is a failure.
 //
 // It exits 1 if a clip failed to download or the marks failed, and 2 for bad arguments. Alerts with no
 // recording (recording off for that camera, or already deleted) are counted but don't fail the run.
@@ -134,11 +134,12 @@ func SaveAlertClips(ctx context.Context, c *frigate.Client, dir string, opt Opti
 // errEmptyClip is what Frigate 0.15 and 0.16 send when nothing was recorded: a 200 with no body.
 var errEmptyClip = errors.New("empty clip")
 
-// noRecording reports whether Frigate's answer means nothing was recorded: 400 or 404, or the 500
-// that Frigate 0.14 sends.
+// noRecording reports whether Frigate's answer means nothing was recorded: 400, or the 500 that
+// Frigate 0.14 sends. No version answers 404 for an empty range, so a 404 (a wrong URL or a proxy in
+// the way) is a failure.
 func noRecording(ae *frigate.APIError) bool {
 	switch ae.StatusCode {
-	case http.StatusBadRequest, http.StatusNotFound:
+	case http.StatusBadRequest:
 		return true
 	case http.StatusInternalServerError:
 		return strings.Contains(ae.Message, "Could not create clip") || strings.Contains(string(ae.Body), "Could not create clip")

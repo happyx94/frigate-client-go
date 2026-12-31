@@ -203,14 +203,13 @@ func TestLeavesOngoingAndJustEndedAlerts(t *testing.T) {
 
 func TestNoRecordingIsNotAFailure(t *testing.T) {
 	ff, c, dir := setup(t)
-	ff.reviews = []review{alert("a", "cam", 600, 300), alert("b", "cam", 900, 800)}
+	ff.reviews = []review{alert("a", "cam", 600, 300)}
 	ff.clip["a"] = http.StatusBadRequest
-	ff.clip["b"] = http.StatusNotFound
 	res, err := SaveAlertClips(context.Background(), c, dir, Options{Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.NoRecording) != 2 || len(res.Failed) != 0 {
+	if len(res.NoRecording) != 1 || len(res.Failed) != 0 {
 		t.Fatalf("%+v", res)
 	}
 	if got := files(t, dir); len(got) != 0 {
@@ -220,14 +219,16 @@ func TestNoRecordingIsNotAFailure(t *testing.T) {
 
 func TestFailedDownloadLeavesNoFile(t *testing.T) {
 	ff, c, dir := setup(t)
-	ff.reviews = []review{alert("cut", "cam", 600, 300), alert("err", "cam", 900, 800)}
+	ff.reviews = []review{alert("cut", "cam", 600, 300), alert("err", "cam", 900, 800), alert("lost", "cam", 1000, 950)}
 	ff.clip["cut"] = -1
 	ff.clip["err"] = http.StatusInternalServerError
+	// no Frigate version answers 404 for an empty range: a wrong URL or proxy, so a failure
+	ff.clip["lost"] = http.StatusNotFound
 	res, err := SaveAlertClips(context.Background(), c, dir, Options{Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Failed) != 2 || len(res.Saved) != 0 {
+	if len(res.Failed) != 3 || len(res.Saved) != 0 || len(res.NoRecording) != 0 {
 		t.Fatalf("%+v", res)
 	}
 	if got := files(t, dir); len(got) != 0 {
@@ -238,7 +239,7 @@ func TestFailedDownloadLeavesNoFile(t *testing.T) {
 func TestMarkReviewed(t *testing.T) {
 	ff, c, dir := setup(t)
 	ff.reviews = []review{alert("a", "cam", 600, 300), alert("b", "cam", 900, 800)}
-	ff.clip["b"] = http.StatusNotFound
+	ff.clip["b"] = http.StatusBadRequest
 	res, err := SaveAlertClips(context.Background(), c, dir, Options{Now: now, MarkReviewed: true})
 	if err != nil || res.MarkErr != nil {
 		t.Fatal(err, res.MarkErr)
