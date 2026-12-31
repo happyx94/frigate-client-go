@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The `save-alert-clips` example counts a 404 as a failure instead of no recording. No Frigate version answers
+  404 for a range with nothing recorded, so a 404 means a wrong URL or a proxy problem.
+
 ## 0.6.3
 
 - `RecordingClip` and `RecordingClipURL` send a whole time as `1766900000.0` when the other one has a fraction.
