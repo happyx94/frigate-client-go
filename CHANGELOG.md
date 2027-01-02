@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.4
 
 - `Timestamp` rejects `"nan"`, `"inf"` and `"infinity"` strings with the usual bad timestamp error. They used to decode,
   and `Time()` then gave a date in the year 292277026596. `Time()` also returns the zero time for a NaN, infinite or
