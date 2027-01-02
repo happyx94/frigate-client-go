@@ -80,7 +80,10 @@ type EventsQuery struct {
 	HasClip     *bool
 	HasSnapshot *bool
 	InProgress  *bool
-	Favorites   *bool // retained events only
+	// Favorites keeps retained events only.
+	//
+	// Deprecated: removed in Frigate 0.19, along with RetainEvent. Older servers still take it.
+	Favorites *bool
 
 	MinScore float64
 	MaxScore float64
@@ -218,6 +221,9 @@ func (c *Client) SetDescription(ctx context.Context, id, description string) err
 }
 
 // RetainEvent marks a tracked object to be kept forever, or clears the mark.
+//
+// Deprecated: removed in Frigate 0.19. Frigate 0.18 and older still have it. To keep a clip past
+// retention, export it with [Client.StartExport].
 func (c *Client) RetainEvent(ctx context.Context, id string, retain bool) error {
 	method := http.MethodPost
 	if !retain {

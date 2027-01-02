@@ -258,8 +258,8 @@ type BatchExportItem struct {
 	ClientItemID string
 }
 
-// BatchExportOptions says which case a [Client.StartExports] batch goes into. With neither field set
-// the exports belong to no case.
+// BatchExportOptions says which case a [Client.StartExports] batch goes into, and from which stream. With
+// neither case field set the exports belong to no case.
 type BatchExportOptions struct {
 	// CaseID adds the exports to an existing case, which needs an admin.
 	CaseID string
@@ -267,6 +267,9 @@ type BatchExportOptions struct {
 	// cameras can do this. Frigate drops the new case again if no export could be queued.
 	NewCaseName        string
 	NewCaseDescription string
+	// Stream picks the recorded stream for every item in the batch. Empty leaves the field out. Needs Frigate
+	// 0.19; 0.18 ignores it and exports the main recordings.
+	Stream ExportStream
 }
 
 // BatchExportResult is Frigate's answer to [Client.StartExports].
@@ -311,7 +314,8 @@ func (c *Client) StartExports(ctx context.Context, items []BatchExportItem, opt 
 		ExportCaseID       string     `json:"export_case_id,omitempty"`
 		NewCaseName        string     `json:"new_case_name,omitempty"`
 		NewCaseDescription string     `json:"new_case_description,omitempty"`
-	}{ExportCaseID: opt.CaseID}
+		Stream             string     `json:"stream,omitempty"`
+	}{ExportCaseID: opt.CaseID, Stream: string(opt.Stream)}
 	if opt.CaseID == "" {
 		body.NewCaseName = opt.NewCaseName
 		if opt.NewCaseName != "" {

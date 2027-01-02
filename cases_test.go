@@ -395,3 +395,27 @@ func TestExportThumbnailAndArchive(t *testing.T) {
 		t.Fatalf("archive %q", b)
 	}
 }
+
+func TestStartExportsStream(t *testing.T) {
+	var body map[string]any
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(202)
+		w.Write([]byte(`{"export_case_id":null,"export_ids":["cam_a"],"results":[{"camera":"cam","export_id":"cam_a","success":true,"status":"queued","item_index":0}]}`))
+	})
+	ctx := context.Background()
+	items := []BatchExportItem{{Camera: "cam", Start: time.Unix(100, 0), End: time.Unix(200, 0)}}
+	if _, err := c.StartExports(ctx, items, &BatchExportOptions{Stream: ExportStreamAuto}); err != nil {
+		t.Fatal(err)
+	}
+	if body["stream"] != "auto" {
+		t.Fatalf("body %v", body)
+	}
+	if _, err := c.StartExports(ctx, items, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["stream"]; ok {
+		t.Fatalf("body %v", body)
+	}
+}

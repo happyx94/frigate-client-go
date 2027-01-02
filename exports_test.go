@@ -320,3 +320,40 @@ func TestStartExportFractionalStartWholeEnd(t *testing.T) {
 		t.Errorf("path %s", path)
 	}
 }
+
+func TestStartExportStream(t *testing.T) {
+	var paths []string
+	var bodies []map[string]string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		var b map[string]string
+		json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		w.Write([]byte(`{"success":true,"message":"Export queued.","export_id":"cam_s","status":"queued"}`))
+	})
+	ctx := context.Background()
+	start, end := time.Unix(100, 0), time.Unix(200, 0)
+	if _, err := c.StartExport(ctx, "cam", start, end, &ExportOptions{Stream: ExportStreamSub}); err != nil {
+		t.Fatal(err)
+	}
+	if bodies[0]["stream"] != "sub" || len(bodies[0]) != 2 {
+		t.Fatalf("body %v", bodies[0])
+	}
+	// Left out when not set, so older servers get the same body as before.
+	if _, err := c.StartExport(ctx, "cam", start, end, &ExportOptions{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bodies[1]["stream"]; ok {
+		t.Fatalf("body %v", bodies[1])
+	}
+	// The custom endpoint used for timelapses takes no stream.
+	if _, err := c.StartExport(ctx, "cam", start, end, &ExportOptions{Timelapse: true, Stream: ExportStreamMain}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(paths[2], "/api/export/custom/") {
+		t.Fatalf("path %s", paths[2])
+	}
+	if _, ok := bodies[2]["stream"]; ok {
+		t.Fatalf("body %v", bodies[2])
+	}
+}

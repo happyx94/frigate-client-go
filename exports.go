@@ -72,7 +72,25 @@ type ExportOptions struct {
 	// CaseID puts the export in an existing export case, which needs an admin. Needs Frigate 0.18; on older servers
 	// StartExport returns an error wrapping [errors.ErrUnsupported] instead of dropping it.
 	CaseID string
+	// Stream picks the recorded stream to export. Empty leaves the field out. Needs Frigate 0.19; older servers
+	// ignore it and export the main recordings. Timelapse exports on 0.18 and later go to the custom export
+	// endpoint, which has no stream choice, so it is not sent there.
+	Stream ExportStream
 }
+
+// ExportStream is the recorded stream an export is cut from. Frigate 0.19 can record a camera's sub stream
+// too, usually with a longer retention, so a clip can still be exported after the main recordings expired.
+type ExportStream string
+
+const (
+	// ExportStreamAuto uses the main stream where it still exists and the sub stream where it doesn't. It is
+	// what Frigate 0.19 does when the field is left out.
+	ExportStreamAuto ExportStream = "auto"
+	// ExportStreamMain exports the main stream only.
+	ExportStreamMain ExportStream = "main"
+	// ExportStreamSub exports the sub stream only.
+	ExportStreamSub ExportStream = "sub"
+)
 
 // ExportJob is the state of a queued or recent export, from [Client.ExportJob]. Frigate 0.18 added
 // export jobs and keeps finished ones for a short while only.
@@ -196,6 +214,9 @@ func (c *Client) StartExport(ctx context.Context, camera string, start, end time
 			return id, err
 		}
 		body["playback"] = "timelapse_25x"
+	}
+	if opt.Stream != "" {
+		body["stream"] = string(opt.Stream)
 	}
 	return c.startExport(ctx, "/export"+tail, body)
 }

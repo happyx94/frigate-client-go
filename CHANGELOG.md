@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+- `ExportOptions.Stream` and `BatchExportOptions.Stream` pick the recorded stream to export from (`ExportStreamAuto`,
+  `ExportStreamMain`, `ExportStreamSub`). Frigate 0.19 can record sub streams, often kept longer than the main one,
+  so a clip can still be exported after the main recordings expired. Needs Frigate 0.19; older servers ignore it.
+  The field is only sent when set, so requests to older servers are unchanged. Timelapse exports don't send it.
+- `RetainEvent` and `EventsQuery.Favorites` are deprecated. Frigate 0.19 removed the retain endpoints and the
+  favorites filter. They still work on 0.18 and older.
+
 ## 0.6.4
 
 - `Timestamp` rejects `"nan"`, `"inf"` and `"infinity"` strings with the usual bad timestamp error. They used to decode,

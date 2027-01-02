@@ -45,7 +45,7 @@ for _, e := range events {
 ```
 
 Also covered: review items (`Reviews`, `MarkReviewed`, `ReviewSummary` for alert and detection counts, `DeleteReviews`),
-sub labels and plates (`SetSubLabel`, `SetRecognizedLicensePlate`), descriptions, retain and delete, manual events
+sub labels and plates (`SetSubLabel`, `SetRecognizedLicensePlate`), descriptions, retain (removed in Frigate 0.19) and delete, manual events
 (`CreateEvent`, `EndEvent`), an object's `Timeline` (seen, entered a zone, stopped, gone), the values in use for filter
 menus (`Labels`, `SubLabels`, `RecognizedLicensePlates`), recordings (`Recordings`, `RecordingsSummary`, `RecordingDays`, `RecordingGaps`,
 `RecordingClip`), exports and export cases (`StartExport`, `StartExports`, `WaitForExport`, `ExportVideo`,
@@ -98,6 +98,8 @@ video, err := c.ExportVideo(ctx, *e) // or link to c.ExportVideoURL(*e)
 ```
 
 Exports run in the background on the server and stay until deleted. Renaming and deleting need an admin.
+On Frigate 0.19, `Stream: frigate.ExportStreamSub` (or `Main`, `Auto`) picks the recorded stream; `StartExports`
+takes the same option for the whole batch. Older servers ignore it.
 
 ### Export cases
 
